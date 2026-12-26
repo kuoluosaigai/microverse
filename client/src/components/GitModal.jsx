@@ -40,7 +40,7 @@ const normalizeUrl = (value) =>
     .replace(/\/+$/, '')
     .replace(/\.git$/, '')
 
-function GitModal({ open, app, onClose, onChanged }) {
+function GitModal({ open, app, onClose, onChanged, afterClose }) {
   const { t } = useTranslation()
   const [form] = Form.useForm()
   const appId = app?.id
@@ -389,6 +389,7 @@ function GitModal({ open, app, onClose, onChanged }) {
     <Modal
       title={`${t('git.title')}${app?.name ? ` — ${app.name}` : ''}`}
       open={open}
+      afterClose={afterClose}
       onCancel={onClose}
       footer={null}
       width={640}

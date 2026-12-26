@@ -1,14 +1,9 @@
-import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Modal, Spin, Checkbox, message, Switch } from 'antd'
-import { FolderFilled, FileOutlined } from '@ant-design/icons'
+import { Switch } from 'antd'
 import { useTranslation } from 'react-i18next'
-import { getAppFiles, backupAppUrl } from '../api/apps'
+import { backupAppUrl } from '../api/apps'
 import { useAppConfig } from '../context/AppConfigContext'
 import { buildAppUrl, buildRootUrl } from '../utils/app-url'
-import EnvModal from './EnvModal'
-import GitModal from './GitModal'
-import DeployLogDrawer from './DeployLogDrawer'
 
 // Mirror of the server's utils/deploy-steps ladder: array order == report
 // order == real execution order, so indexOf is a safe "phase N of M" index
@@ -34,7 +29,7 @@ const isFreshTerminal = (finishedAt) => {
   return Date.now() - ms < DEPLOY_SUMMARY_TTL_MS
 }
 
-function AppRow({ app, index, onStart, onStop, onDelete, onToggleDefault, startingId, onRefresh }) {
+function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, startingId }) {
   const navigate = useNavigate()
   const { t } = useTranslation()
   const appConfig = useAppConfig()
@@ -63,28 +58,7 @@ function AppRow({ app, index, onStart, onStop, onDelete, onToggleDefault, starti
       ? t('appCard.deploy.progress', { current: stepIndex, total: DEPLOY_WORK_PHASES })
       : undefined
 
-  const [dirOpen, setDirOpen] = useState(false)
-  const [files, setFiles] = useState([])
-  const [loadingDir, setLoadingDir] = useState(false)
-  const [envOpen, setEnvOpen] = useState(false)
-  const [gitOpen, setGitOpen] = useState(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const [deleteFiles, setDeleteFiles] = useState(false)
-  const [deployLogOpen, setDeployLogOpen] = useState(false)
   const starting = startingId === app.id
-
-  const openDir = async () => {
-    setDirOpen(true)
-    setLoadingDir(true)
-    try {
-      setFiles(await getAppFiles(app.id))
-    } catch {
-      message.error(t('appCard.loadDirectoryError'))
-      setDirOpen(false)
-    } finally {
-      setLoadingDir(false)
-    }
-  }
 
   const openPort = () => {
     if (!app.port || !isRunning) return
@@ -106,253 +80,166 @@ function AppRow({ app, index, onStart, onStop, onDelete, onToggleDefault, starti
   }
 
   return (
-    <>
-      <li className="app-row">
-        <div className="num">{String(index).padStart(2, '0')}</div>
-        <div>
-          <div className="name">{app.name}</div>
-          <div className="sub">{typeLabel}</div>
-          {app.git && (
-            <div className="sub" style={{ textTransform: 'none', marginTop: 2 }}>
-              {'git · '}
-              {app.git.deployed_commit ? app.git.deployed_commit.slice(0, 7) : '—'}
-              {app.git.last_status === 'update_available' && (
-                <span
-                  style={{
-                    color: 'var(--accent)',
-                    border: '1px solid var(--accent)',
-                    borderRadius: 3,
-                    padding: '1px 6px',
-                    marginLeft: 8
-                  }}
-                >
-                  {t('appCard.gitUpdateAvailable')}
-                </span>
-              )}
-            </div>
-          )}
-          {deployFailedInline && (
-            <div className="sub" style={{ textTransform: 'none', marginTop: 2 }}>
-              <span style={{ color: '#cf1322' }}>{`✖ ${deploy.message || '—'}`}</span>
-              <button
-                className="text-link"
-                style={{ marginLeft: 8 }}
-                onClick={() => setDeployLogOpen(true)}
+    <li className="app-row">
+      <div className="num">{String(index).padStart(2, '0')}</div>
+      <div>
+        <div className="name">{app.name}</div>
+        <div className="sub">{typeLabel}</div>
+        {app.git && (
+          <div className="sub" style={{ textTransform: 'none', marginTop: 2 }}>
+            {'git · '}
+            {app.git.deployed_commit ? app.git.deployed_commit.slice(0, 7) : '—'}
+            {app.git.last_status === 'update_available' && (
+              <span
+                style={{
+                  color: 'var(--accent)',
+                  border: '1px solid var(--accent)',
+                  borderRadius: 3,
+                  padding: '1px 6px',
+                  marginLeft: 8
+                }}
               >
-                {t('appCard.deploy.log')}
+                {t('appCard.gitUpdateAvailable')}
+              </span>
+            )}
+          </div>
+        )}
+        {(deploying || deployFailedInline) && (
+          <div className="sub" style={{ textTransform: 'none', marginTop: 2 }}>
+            {deployFailedInline && <span style={{ color: '#cf1322' }}>{`✖ ${deploy.message || '—'}`}</span>}
+            <button
+              className="text-link"
+              style={{ marginLeft: deployFailedInline ? 8 : 0 }}
+              onClick={() => onDialog('deploy')}
+            >
+              {t('appCard.deploy.log')}
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="port">
+        {app.port ? (
+          <>
+            <span className="lbl">Port</span>
+            {isRunning ? (
+              <button
+                type="button"
+                className="port-chip"
+                onClick={openPort}
+                title={t('appCard.clickToOpen')}
+              >
+                {app.port} ↗
               </button>
-            </div>
-          )}
-        </div>
-        <div className="port">
-          {app.port ? (
-            <>
-              <span className="lbl">Port</span>
-              {isRunning ? (
-                <span
-                  className="port-chip"
-                  onClick={openPort}
-                  title={t('appCard.clickToOpen')}
-                >
-                  {app.port} ↗
-                </span>
-              ) : (
-                <span>{app.port}</span>
-              )}
-            </>
-          ) : (
-            <span className="lbl">—</span>
-          )}
-        </div>
-        <div className="metrics">
-          {isRunning && app.metrics ? (
-            <span>{app.metrics.cpu.toFixed(1)}% · {memShort(app.metrics.memory)}</span>
-          ) : (
-            <span className="lbl">—</span>
-          )}
-        </div>
-        <div className="kind">{app.deploy_type}</div>
-        <div
-          className={`status ${deploying || isRunning ? 'live' : 'idle'}`}
-          title={deploying ? progressTitle : undefined}
-        >
-          {deploying
-            ? `● ${t('appCard.deploy.live')}${deploy.step ? ` · ${t(`appCard.deploy.step.${deploy.step}`)}` : ''}`
-            : t(`appCard.status.${app.status}`)}
-        </div>
-        <div className="acts">
-          {isRunning ? (
-            <button className="act" onClick={() => onStop(app.id)} disabled={deploying} title={busyTitle}>
-              {t('appCard.stop')}
-            </button>
-          ) : (
-            <button
-              className="act"
-              onClick={() => onStart(app.id)}
-              disabled={starting || deploying}
-              title={busyTitle}
-            >
-              {starting ? t('appCard.starting') : t('appCard.start')}
-            </button>
-          )}
-          <button className="act" onClick={openDir}>
-            {t('appCard.viewDirectory')}
+            ) : (
+              <span>{app.port}</span>
+            )}
+          </>
+        ) : (
+          <span className="lbl">—</span>
+        )}
+      </div>
+      <div className="metrics">
+        {isRunning && app.metrics ? (
+          <span>{app.metrics.cpu.toFixed(1)}% · {memShort(app.metrics.memory)}</span>
+        ) : (
+          <span className="lbl">—</span>
+        )}
+      </div>
+      <div className="kind">{app.deploy_type}</div>
+      <div
+        className={`status ${deploying || isRunning ? 'live' : 'idle'}`}
+        title={deploying ? progressTitle : undefined}
+      >
+        {deploying
+          ? `● ${t('appCard.deploy.live')}${deploy.step ? ` · ${t(`appCard.deploy.step.${deploy.step}`)}` : ''}`
+          : t(`appCard.status.${app.status}`)}
+      </div>
+      <div className="acts">
+        {isRunning ? (
+          <button className="act" onClick={() => onStop(app.id)} disabled={deploying} title={busyTitle}>
+            {t('appCard.stop')}
           </button>
-          <button className="act" onClick={() => navigate(`/apps/${app.id}/logs`)}>
-            {t('appCard.logs')}
-          </button>
-          <button className="act" onClick={() => navigate(`/apps/${app.id}/metrics`)}>
-            {t('appCard.metrics')}
-          </button>
-          {!app.git && (
-            <button
-              className="act"
-              onClick={() => navigate(`/apps/${app.id}/upload`)}
-              disabled={deploying}
-              title={busyTitle}
-            >
-              {t('appCard.upload')}
-            </button>
-          )}
+        ) : (
           <button
             className="act"
-            onClick={() => {
-              const a = document.createElement('a')
-              a.href = backupAppUrl(app.id)
-              a.download = `${app.name}-backup.zip`
-              document.body.appendChild(a)
-              a.click()
-              document.body.removeChild(a)
-            }}
+            onClick={() => onStart(app.id)}
+            disabled={starting || deploying}
+            title={busyTitle}
           >
-            {t('appCard.backup')}
+            {starting ? t('appCard.starting') : t('appCard.start')}
           </button>
-          {app.deploy_type === 'npm' && (
-            <button
-              className="act"
-              onClick={() => setEnvOpen(true)}
-              disabled={deploying}
-              title={busyTitle}
-            >
-              {t('appCard.env')}
-            </button>
-          )}
+        )}
+        <button className="act" onClick={() => onDialog('directory')}>
+          {t('appCard.viewDirectory')}
+        </button>
+        <button className="act" onClick={() => navigate(`/apps/${app.id}/logs`)}>
+          {t('appCard.logs')}
+        </button>
+        <button className="act" onClick={() => navigate(`/apps/${app.id}/metrics`)}>
+          {t('appCard.metrics')}
+        </button>
+        {!app.git && (
           <button
             className="act"
-            onClick={() => setGitOpen(true)}
+            onClick={() => navigate(`/apps/${app.id}/upload`)}
             disabled={deploying}
             title={busyTitle}
           >
-            {t('appCard.git')}
+            {t('appCard.upload')}
           </button>
-          {appConfig?.proxyEnabled && isRunning && app.port && (
-            <span className="default-toggle" title={busyTitle}>
-              <Switch
-                size="small"
-                checked={!!app.is_default}
-                disabled={deploying}
-                onChange={(checked) => onToggleDefault(app, checked)}
-              />
-              <span className="default-toggle__label">{t('appCard.rootDefault')}</span>
-            </span>
-          )}
+        )}
+        <button
+          className="act"
+          onClick={() => {
+            const a = document.createElement('a')
+            a.href = backupAppUrl(app.id)
+            a.download = `${app.name}-backup.zip`
+            document.body.appendChild(a)
+            a.click()
+            document.body.removeChild(a)
+          }}
+        >
+          {t('appCard.backup')}
+        </button>
+        {app.deploy_type === 'npm' && (
           <button
             className="act"
-            onClick={() => setDeleteOpen(true)}
-            disabled={isRunning || deploying}
+            onClick={() => onDialog('env')}
+            disabled={deploying}
             title={busyTitle}
           >
-            {t('appCard.delete')}
+            {t('appCard.env')}
           </button>
-        </div>
-      </li>
-
-      <Modal
-        title={t('appCard.directoryTitle')}
-        open={dirOpen}
-        onCancel={() => setDirOpen(false)}
-        footer={null}
-        width={560}
-      >
-        {loadingDir ? (
-          <div style={{ textAlign: 'center', padding: '40px 0' }}>
-            <Spin />
-          </div>
-        ) : files.length === 0 ? (
-          <div style={{ textAlign: 'center', padding: '40px 0' }}>
-            <div className="loading-line">{t('appCard.directoryEmpty')}</div>
-          </div>
-        ) : (
-          <ul className="file-list">
-            {files.map((f, i) => (
-              <li className="file-row" key={`${f.type}-${f.name}`}>
-                <div className="num">{String(i + 1).padStart(2, '0')}</div>
-                <div className="ext">
-                  {f.type === 'directory' ? 'DIR' : (f.name.split('.').pop() || 'FILE').toUpperCase()}
-                </div>
-                <div className="fname">
-                  {f.type === 'directory' ? (
-                    <FolderFilled style={{ color: 'var(--ink-3)', marginRight: 8 }} />
-                  ) : (
-                    <FileOutlined style={{ color: 'var(--ink-3)', marginRight: 8 }} />
-                  )}
-                  {f.name}
-                </div>
-              </li>
-            ))}
-          </ul>
         )}
-      </Modal>
-
-      <Modal
-        title={t('appCard.deleteTitle')}
-        open={deleteOpen}
-        onOk={() => {
-          setDeleteOpen(false)
-          onDelete(app.id, deleteFiles)
-          setDeleteFiles(false)
-        }}
-        onCancel={() => {
-          setDeleteOpen(false)
-          setDeleteFiles(false)
-        }}
-        okText={t('common.yes')}
-        cancelText={t('common.no')}
-        okButtonProps={{ danger: true, disabled: isRunning }}
-      >
-        <p>{t('appCard.deleteConfirm')}</p>
-        <Checkbox
-          checked={deleteFiles}
-          onChange={(e) => setDeleteFiles(e.target.checked)}
+        <button
+          className="act"
+          onClick={() => onDialog('git')}
+          disabled={deploying}
+          title={busyTitle}
         >
-          {t('appCard.deleteFilesLabel')}
-        </Checkbox>
-        {deleteFiles && (
-          <p style={{ marginTop: 12, marginBottom: 0, color: 'var(--accent)' }}>
-            {t('appCard.deleteFilesWarning')}
-          </p>
+          {t('appCard.git')}
+        </button>
+        {appConfig?.proxyEnabled && isRunning && app.port && (
+          <span className="default-toggle" title={busyTitle}>
+            <Switch
+              size="small"
+              checked={!!app.is_default}
+              disabled={deploying}
+              onChange={(checked) => onToggleDefault(app, checked)}
+            />
+            <span className="default-toggle__label">{t('appCard.rootDefault')}</span>
+          </span>
         )}
-      </Modal>
-
-      {app.deploy_type === 'npm' && (
-        <EnvModal appId={app.id} open={envOpen} onCancel={() => setEnvOpen(false)} />
-      )}
-
-      <GitModal
-        open={gitOpen}
-        app={app}
-        onClose={() => setGitOpen(false)}
-        onChanged={() => onRefresh?.()}
-      />
-
-      <DeployLogDrawer
-        appId={app.id}
-        appName={app.name}
-        open={deployLogOpen}
-        onClose={() => setDeployLogOpen(false)}
-      />
-
-    </>
+        <button
+          className="act"
+          onClick={() => onDialog('delete')}
+          disabled={isRunning || deploying}
+          title={busyTitle}
+        >
+          {t('appCard.delete')}
+        </button>
+      </div>
+    </li>
   )
 }
 

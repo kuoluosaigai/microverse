@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { startPolling } from '../utils/polling'
 import EditorialShell from '../components/EditorialShell'
 import Sparkline from '../components/Sparkline'
 import { getAppById, getAppMetrics } from '../api/apps'
@@ -39,26 +40,27 @@ function AppMetrics() {
   // Resolve the app once.
   useEffect(() => {
     let alive = true
+    setLoadFailed(false)
+    setApp(null)
     getAppById(id)
       .then((a) => { if (alive) setApp(a) })
       .catch(() => { if (alive) setLoadFailed(true) })
     return () => { alive = false }
   }, [id])
 
-  // Poll metrics every POLL_MS; keep last data + flag stale on error.
+  // Keep the last good sample on transient errors.
   useEffect(() => {
-    let alive = true
-    const poll = async () => {
+    setHistory([])
+    setStale(false)
+    const poller = startPolling(async (signal) => {
       try {
-        const data = await getAppMetrics(id)
-        if (alive) { setHistory(data); setStale(false) }
+        const data = await getAppMetrics(id, signal)
+        if (!signal.aborted) { setHistory(data); setStale(false) }
       } catch {
-        if (alive) setStale(true)
+        if (!signal.aborted) setStale(true)
       }
-    }
-    poll()
-    const timer = setInterval(poll, POLL_MS)
-    return () => { alive = false; clearInterval(timer) }
+    }, POLL_MS)
+    return poller.stop
   }, [id])
 
   const latest = history.length > 0 ? history[history.length - 1] : null

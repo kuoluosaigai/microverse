@@ -1,12 +1,15 @@
-import { useState, useEffect, useRef } from 'react'
+import { lazy, Suspense, useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { message } from 'antd'
 import { useTranslation } from 'react-i18next'
+import { startPolling } from '../utils/polling'
 import EditorialShell from '../components/EditorialShell'
 import AppRow from '../components/AppRow'
 import LanguageSwitcher from '../components/LanguageSwitcher'
 import { useAppConfig } from '../context/AppConfigContext'
 import { getAllApps, deleteApp, startApp, stopApp, restoreApp, setAppDefault, clearAppDefault } from '../api/apps'
+
+const AppRowDialog = lazy(() => import('../components/AppRowDialog'))
 
 function Dashboard() {
   const navigate = useNavigate()
@@ -16,38 +19,33 @@ function Dashboard() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [startingId, setStartingId] = useState(null)
+  const [dialog, setDialog] = useState(null)
+  const selectedApp = dialog && apps.find(app => app.id === dialog.id)
 
-  const loadApps = async (showRefreshing = false, silent = false) => {
-    try {
-      if (!silent) {
-        if (showRefreshing) setRefreshing(true)
-        else setLoading(true)
-      }
-      const data = await getAllApps()
-      setApps(data)
-    } catch (error) {
-      if (!silent) {
-        message.error(t('messages.operationFailed'))
-      }
-      console.error('Error loading apps:', error)
-    } finally {
-      if (!silent) {
-        setLoading(false)
-        setRefreshing(false)
-      }
-    }
-  }
+  const translation = useRef(t)
+  useEffect(() => { translation.current = t }, [t])
+
+  const poller = useRef(null)
+  const refreshApps = () => poller.current?.refresh()
 
   useEffect(() => {
-    loadApps()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  // Silent background refresh every 10s (no spinner; just updates app data incl. metrics).
-  useEffect(() => {
-    const timer = setInterval(() => loadApps(false, true), 10000)
-    return () => clearInterval(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    poller.current = startPolling(async (signal, mode) => {
+      if (mode === 'refresh') setRefreshing(true)
+      try {
+        const data = await getAllApps(signal)
+        if (!signal.aborted) setApps(data)
+      } catch (error) {
+        if (signal.aborted) return
+        if (mode !== 'silent') message.error(translation.current('messages.operationFailed'))
+        console.error('Error loading apps:', error)
+      } finally {
+        if (!signal.aborted) {
+          setLoading(false)
+          setRefreshing(false)
+        }
+      }
+    }, 10000)
+    return () => poller.current.stop()
   }, [])
 
   const handleStart = async (appId) => {
@@ -59,7 +57,7 @@ function Dashboard() {
     try {
       await startApp(appId)
       message.success(t('messages.deployStarted'))
-      await loadApps(true)
+      await refreshApps()
     } catch (error) {
       // The server's own texts (busy 409 from DeployJobs.busyMessage, 400
       // pre-flight refusals) are shown as-is; one producer, no local re-wording.
@@ -73,7 +71,7 @@ function Dashboard() {
     try {
       await stopApp(appId)
       message.success(t('messages.appStopped'))
-      await loadApps(true)
+      await refreshApps()
     } catch (error) {
       message.error(error.response?.data?.error?.message || t('messages.operationFailed'))
     }
@@ -83,7 +81,7 @@ function Dashboard() {
     try {
       await deleteApp(appId, deleteFiles)
       message.success(t('messages.appDeleted'))
-      await loadApps(true)
+      await refreshApps()
     } catch (error) {
       message.error(error.response?.data?.error?.message || t('messages.operationFailed'))
     }
@@ -93,10 +91,10 @@ function Dashboard() {
     try {
       if (next) await setAppDefault(app.id)
       else await clearAppDefault(app.id)
-      await loadApps(true)
+      await refreshApps()
     } catch (error) {
       message.error(error.response?.data?.error?.message || t('messages.operationFailed'))
-      await loadApps(true) // re-sync in case the Switch optimism was wrong
+      await refreshApps() // re-sync in case the Switch optimism was wrong
     }
   }
 
@@ -109,7 +107,7 @@ function Dashboard() {
     try {
       await restoreApp(file)
       message.success(t('messages.restoreDone'))
-      await loadApps(true)
+      await refreshApps()
     } catch (err) {
       message.error(err.response?.data?.error?.message || t('messages.restoreFailed'))
     }
@@ -123,7 +121,7 @@ function Dashboard() {
     <>
       <button
         className="nav-link"
-        onClick={() => loadApps(true)}
+        onClick={refreshApps}
         disabled={refreshing}
       >
         {t('dashboard.refreshApps')}
@@ -182,13 +180,24 @@ function Dashboard() {
               index={i + 1}
               onStart={handleStart}
               onStop={handleStop}
-              onDelete={handleDelete}
+              onDialog={(type) => setDialog({ type, id: app.id })}
               onToggleDefault={handleToggleDefault}
               startingId={startingId}
-              onRefresh={() => loadApps(true)}
             />
           ))}
         </ul>
+      )}
+      {selectedApp && (
+        <Suspense fallback={<div className="loading-line" role="status">{t('common.loading')}</div>}>
+          <AppRowDialog
+            key={`${dialog.id}:${dialog.type}`}
+            type={dialog.type}
+            app={selectedApp}
+            onDelete={handleDelete}
+            onRefresh={refreshApps}
+            afterClose={() => setDialog(null)}
+          />
+        </Suspense>
       )}
     </EditorialShell>
   )

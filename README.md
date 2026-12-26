@@ -24,6 +24,8 @@ A web-based platform for deploying and managing micro applications. Create, uplo
 - 🌐 **Bilingual UI**: Chinese / English toggle, persisted per browser
 - 🎨 **Editorial Interface**: warm-paper, serif/mono, single accent — a deliberate, non-template look (see [design spec](docs/superpowers/specs/2026-06-28-editorial-ui-redesign-design.md))
 
+The dashboard, metrics page and deploy log drawer pause periodic requests in hidden tabs and refresh when visible again. Use **View log** during deployment or after a recent failure. The drawer keeps the final output when polling ends.
+
 ## Screenshots
 
 **Dashboard** — apps as numbered editorial rows (shown here in `Idle` state; running apps show a red `Live` status and a clickable port chip that opens the deployed app):
@@ -492,13 +494,13 @@ npm run build   # Vite production build
 
 ### Tests
 
-Backend unit + integration tests (Node's built-in test runner):
+Run server tests and client polling tests with Node’s built-in test runner.
 
 ```bash
 npm test
 ```
 
-Covers pure helpers and all non-PM2 API endpoints against an isolated temp DB. PM2-dependent endpoints (start/stop/restart/sync/metrics/logs) are still manually verified.
+The tests use isolated databases and stub PM2. Run `npm run bench:metrics` for a separate comparison of 100 individual reads and one batched read. It verifies matching results and reports median and p95 times against 18,000 samples in an in-memory SQLite database. These times cover only the latest-sample lookup.
 
 > Note: the suite uses a glob test-runner invocation (`node --test "src/test/**/*.test.js"`) that requires Node ≥ 22; the server runtime itself supports Node ≥ 18 (`engines.node`).
 

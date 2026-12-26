@@ -3,7 +3,8 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { Upload, Button, message } from 'antd'
 import { useTranslation } from 'react-i18next'
 import EditorialShell from '../components/EditorialShell'
-import { uploadFiles, getAppById, getConfig } from '../api/apps'
+import { useAppConfig } from '../context/AppConfigContext'
+import { uploadFiles, getAppById } from '../api/apps'
 
 const { Dragger } = Upload
 
@@ -14,7 +15,8 @@ function UploadFiles() {
   const [fileList, setFileList] = useState([])
   const [uploading, setUploading] = useState(false)
   const [app, setApp] = useState(null)
-  const [sizeMb, setSizeMb] = useState(100) // fallback before /config resolves
+  const maxFileSize = useAppConfig()?.upload?.maxFileSize
+  const sizeMb = maxFileSize ? Math.floor(maxFileSize / (1024 * 1024)) : 100
 
   useEffect(() => {
     const loadApp = async () => {
@@ -27,16 +29,6 @@ function UploadFiles() {
     }
     loadApp()
   }, [id, navigate, t])
-
-  useEffect(() => {
-    getConfig()
-      .then((d) => {
-        if (d?.upload?.maxFileSize) {
-          setSizeMb(Math.floor(d.upload.maxFileSize / (1024 * 1024)))
-        }
-      })
-      .catch(() => {})
-  }, [])
 
   const handleUpload = async () => {
     if (fileList.length === 0) {

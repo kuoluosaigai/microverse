@@ -3,7 +3,7 @@ import { Modal, message } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { getAppEnv, setAppEnv } from '../api/apps'
 
-function EnvModal({ appId, open, onCancel }) {
+function EnvModal({ appId, open, onCancel, afterClose }) {
   const { t } = useTranslation()
   const [rows, setRows] = useState([{ key: '', value: '' }])
   const [loading, setLoading] = useState(false)
@@ -55,6 +55,7 @@ function EnvModal({ appId, open, onCancel }) {
     <Modal
       title={t('appEnv.title')}
       open={open}
+      afterClose={afterClose}
       onCancel={onCancel}
       onOk={save}
       okText={t('appEnv.save')}

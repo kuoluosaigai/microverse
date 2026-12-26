@@ -26,7 +26,7 @@ function EditorialShell({ right, children }) {
             Micro<em>verse</em>
           </a>
           <nav className="nav">
-            <UpdateBadge />
+            {user && <UpdateBadge user={user} />}
             {right ?? <LanguageSwitcher />}
             {user && (
               <button className="nav-link" onClick={handleLogout}>

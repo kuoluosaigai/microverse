@@ -19,6 +19,7 @@ const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000
 api.interceptors.response.use(
   (response) => response,
   (error) => {
+    if (axios.isCancel(error)) return Promise.reject(error)
     if (error.response) {
       // 401 is expected (e.g. AuthContext's getMe probe when logged out) and is
       // handled by callers via .catch — don't log it as an error.
@@ -39,8 +40,8 @@ api.interceptors.response.use(
 /**
  * Get all applications
  */
-export const getAllApps = async () => {
-  const response = await api.get('/apps')
+export const getAllApps = async (signal) => {
+  const response = await api.get('/apps', { signal })
   return response.data.data
 }
 
@@ -151,8 +152,8 @@ export const startApp = async (id) => {
  * `{ job: {kind,status,step,message,startedAt,finishedAt,live}|null, logTail: string[] }`.
  * Poll this (no SSE for deploy logs).
  */
-export const getDeployStatus = async (id) => {
-  const response = await api.get(`/apps/${id}/deploy`)
+export const getDeployStatus = async (id, signal) => {
+  const response = await api.get(`/apps/${id}/deploy`, { signal })
   return response.data.data
 }
 
@@ -199,8 +200,8 @@ export const getAppFiles = async (id) => {
 /**
  * Get an application's resource-metrics history (resource samples, newest last).
  */
-export const getAppMetrics = async (id) => {
-  const response = await api.get(`/apps/${id}/metrics`)
+export const getAppMetrics = async (id, signal) => {
+  const response = await api.get(`/apps/${id}/metrics`, { signal })
   return response.data.data
 }
 

@@ -14,7 +14,8 @@
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
     "build:client": "npm run build --workspace=client",
     "start:server": "npm run start --workspace=server",
-    "test": "npm test --workspace=server"
+    "bench:metrics": "node scripts/bench-metrics.js",
+    "test": "npm test --workspace=server && node --test client/test/polling.test.js"
   },
   "devDependencies": {
     "concurrently": "^8.2.2"

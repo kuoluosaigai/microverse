@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Drawer } from 'antd'
 import { useTranslation } from 'react-i18next'
+import { startPolling } from '../utils/polling'
 import { getDeployStatus } from '../api/apps'
 
 // v1 has no SSE for deploy logs (spec decision 6): while the drawer is open
@@ -9,79 +10,36 @@ import { getDeployStatus } from '../api/apps'
 // status and, above all, when the drawer closes.
 const POLL_INTERVAL_MS = 2000
 
-function DeployLogDrawer({ appId, appName, open, onClose }) {
+function DeployLogDrawer({ appId, appName, open, onClose, afterClose }) {
   const { t } = useTranslation()
   const [job, setJob] = useState(null)
   const [logTail, setLogTail] = useState([])
   // Fatal-stop reason (401/404 etc.). Without it the poller dying silently
   // looks like "the log vanished" instead of a permission/resource failure.
   const [pollError, setPollError] = useState(null)
-  // UpdateModal's pattern: a ref-based guard so in-flight polls cannot write
-  // state after close/unmount, and a single interval handle that every stop
-  // path clears.
-  const intervalRef = useRef(null)
-  const closedRef = useRef(false)
-  // Keep `t` out of the poll's deps (UpdateModal.jsx:36-41): the language at
-  // the moment the error renders, not the moment the poller was created.
-  const tRef = useRef(t)
-  useEffect(() => {
-    tRef.current = t
-  }, [t])
-
-  const stopPolling = useCallback(() => {
-    if (intervalRef.current !== null) {
-      window.clearInterval(intervalRef.current)
-      intervalRef.current = null
-    }
-  }, [])
-
-  const poll = useCallback(async () => {
-    if (closedRef.current || appId == null) return
-    try {
-      const data = await getDeployStatus(appId)
-      if (closedRef.current) return
-      const next = data?.job ?? null
-      setJob(next)
-      setPollError(null)
-      setLogTail(Array.isArray(data?.logTail) ? data.logTail : [])
-      // Terminal (or the row vanished with the app): stop ticking but KEEP the
-      // last tail on screen, so a finished deploy stays readable.
-      if (!next || !next.live) {
-        stopPolling()
-        return
-      }
-    } catch (err) {
-      if (closedRef.current) return
-      // Same fault taxonomy as UpdateModal.poll: only a definitive 4xx means
-      // polling can never succeed; network/5xx are transient, keep trying.
-      const status = err?.response?.status
-      const fatal = status === 400 || status === 401 || status === 403 || status === 404
-      if (!fatal) return
-      stopPolling()
-      // UpdateModal shows the server text when it has one, else a local
-      // fallback — a stopped poller must say why it stopped.
-      setPollError(err.response?.data?.error?.message || tRef.current('appCard.deploy.pollError'))
-    }
-  }, [appId, stopPolling])
-
   useEffect(() => {
     if (!open || appId == null) return
-    // Fresh open: drop the previous snapshot before the first fetch lands.
     setJob(null)
     setLogTail([])
     setPollError(null)
-    closedRef.current = false
-    poll()
-    if (intervalRef.current === null) {
-      intervalRef.current = window.setInterval(poll, POLL_INTERVAL_MS)
-    }
-    // Runs on close (open true→false), on appId change while open, and on
-    // unmount: the only place the interval is guaranteed to die.
-    return () => {
-      closedRef.current = true
-      stopPolling()
-    }
-  }, [open, appId, poll, stopPolling])
+    const poller = startPolling(async (signal) => {
+      try {
+        const data = await getDeployStatus(appId, signal)
+        if (signal.aborted) return
+        const next = data?.job ?? null
+        setJob(next)
+        setLogTail(Array.isArray(data?.logTail) ? data.logTail : [])
+        return Boolean(next?.live) // retain the final tail and stop
+      } catch (err) {
+        if (signal.aborted) return
+        // Transient network and server errors retry on the next tick.
+        if (![400, 401, 403, 404].includes(err.response?.status)) return
+        setPollError(err.response?.data?.error?.message || '')
+        return false
+      }
+    }, POLL_INTERVAL_MS)
+    return poller.stop
+  }, [open, appId])
 
   const stepLabel = job?.step ? t(`appCard.deploy.step.${job.step}`) : ''
 
@@ -91,11 +49,12 @@ function DeployLogDrawer({ appId, appName, open, onClose }) {
       placement="right"
       width={640}
       open={open}
+      afterOpenChange={visible => { if (!visible) afterClose?.() }}
       onClose={onClose}
     >
-      {pollError && (
+      {pollError !== null && (
         <div style={{ marginBottom: 12, color: '#cf1322', fontFamily: 'var(--mono)', fontSize: 12 }}>
-          {`✖ ${pollError}`}
+          {`✖ ${pollError || t('appCard.deploy.pollError')}`}
         </div>
       )}
       {job && job.live && (
