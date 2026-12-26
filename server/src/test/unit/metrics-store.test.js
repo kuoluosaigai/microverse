@@ -17,9 +17,11 @@ test('metrics store: latest, ordered history, and ring-buffer pruning', async ()
   const app = await makeApp('metrics-test-app');
   try {
     // Three samples, ascending ts.
-    await queries.insertMetric(app.name, { ts: 1000, cpu: 1, memory: 100, uptimeMs: 10 });
-    await queries.insertMetric(app.name, { ts: 2000, cpu: 2, memory: 200, uptimeMs: 20 });
-    await queries.insertMetric(app.name, { ts: 3000, cpu: 3, memory: 300, uptimeMs: null });
+    await queries.insertMetrics([
+      { name: app.name, ts: 1000, cpu: 1, memory: 100, uptimeMs: 10 },
+      { name: app.name, ts: 2000, cpu: 2, memory: 200, uptimeMs: 20 },
+      { name: app.name, ts: 3000, cpu: 3, memory: 300, uptimeMs: null },
+    ]);
 
     const latest = await metricsSampler.getLatest(app.name);
     assert.deepEqual(latest, { ts: 3000, cpu: 3, memory: 300, uptimeMs: null });
@@ -43,8 +45,10 @@ test('metrics store: latest, ordered history, and ring-buffer pruning', async ()
 test('tie on identical ts resolves deterministically (last insert wins)', async () => {
   const app = await makeApp('metrics-tie-app');
   try {
-    await queries.insertMetric(app.name, { ts: 5000, cpu: 10, memory: 1, uptimeMs: 0 });
-    await queries.insertMetric(app.name, { ts: 5000, cpu: 20, memory: 2, uptimeMs: 0 });
+    await queries.insertMetrics([
+      { name: app.name, ts: 5000, cpu: 10, memory: 1, uptimeMs: 0 },
+      { name: app.name, ts: 5000, cpu: 20, memory: 2, uptimeMs: 0 },
+    ]);
     const latest = await metricsSampler.getLatest(app.name);
     assert.equal(latest.cpu, 20); // ORDER BY ts DESC, id DESC
   } finally {
@@ -54,10 +58,58 @@ test('tie on identical ts resolves deterministically (last insert wins)', async 
 
 test('deleting an app removes its metrics (no stale inheritance for a reused name)', async () => {
   const app = await makeApp('metrics-cascade-app');
-  await queries.insertMetric(app.name, { ts: 9000, cpu: 5, memory: 50, uptimeMs: 1 });
+  await queries.insertMetrics([{ name: app.name, ts: 9000, cpu: 5, memory: 50, uptimeMs: 1 }]);
   assert.ok(await metricsSampler.getLatest(app.name));
 
   await AppManager.deleteApp(app.id);
   assert.equal(await metricsSampler.getLatest(app.name), null);
   assert.deepEqual(await metricsSampler.getHistory(app.name), []);
+});
+
+test('a PM2 process outside Microverse does not interrupt sampling other apps', async (t) => {
+  const ProcessManager = require('../../services/process-manager');
+  const app = await makeApp('metrics-online');
+  const stopped = await makeApp('metrics-stopped');
+  t.after(async () => {
+    await AppManager.deleteApp(app.id);
+    await AppManager.deleteApp(stopped.id);
+  });
+  const online = { status: 'online', cpu: 4, memory: 100, uptime: 0 };
+  t.mock.method(ProcessManager, 'getAllProcessStatus', async () => [
+    { ...online, name: 'microverse-server' },
+    { ...online, name: app.name },
+    { ...online, name: stopped.name, status: 'stopped' }
+  ]);
+
+  await metricsSampler._tick();
+  assert.equal((await metricsSampler.getLatest(app.name))?.cpu, 4);
+  assert.equal(await metricsSampler.getLatest('microverse-server'), null);
+  assert.equal(await metricsSampler.getLatest(stopped.name), null);
+});
+
+test('a slow PM2 poll skips overlapping ticks and releases the guard after failure', async (t) => {
+  const ProcessManager = require('../../services/process-manager');
+  let rejectPoll;
+  const first = new Promise((_, reject) => { rejectPoll = reject; });
+  const poll = t.mock.method(ProcessManager, 'getAllProcessStatus', async () => []);
+  poll.mock.mockImplementationOnce(() => first);
+  t.mock.method(console, 'warn', () => {});
+  const pending = metricsSampler._tick();
+  await metricsSampler._tick();
+  rejectPoll(new Error('PM2 unavailable'));
+  await pending;
+  await metricsSampler._tick();
+  assert.equal(poll.mock.callCount(), 2);
+});
+
+test('a batch spanning multiple statements stores each sample once', async (t) => {
+  const app = await makeApp('metrics-large');
+  t.after(() => AppManager.deleteApp(app.id));
+  const samples = Array.from({ length: 305 }, (_, ts) => ({
+    name: app.name, ts, cpu: 1, memory: 50, uptimeMs: ts
+  }));
+  const names = await queries.insertMetrics(samples);
+  assert.equal(names.length, samples.length);
+  const history = await metricsSampler.getHistory(app.name);
+  assert.deepEqual(history.map(r => r.ts), samples.map(r => r.ts));
 });

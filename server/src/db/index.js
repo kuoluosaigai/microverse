@@ -424,14 +424,41 @@ const queries = {
   ),
 
   // Metrics queries (shared store for the cluster — see metrics table in schema.sql)
-  insertMetric: (appName, sample) => dbRun(
-    'INSERT INTO metrics (app_name, ts, cpu, memory, uptime_ms) VALUES (?, ?, ?, ?, ?)',
-    [appName, sample.ts, sample.cpu, sample.memory, sample.uptimeMs == null ? null : sample.uptimeMs]
-  ),
+  // PM2 also lists the dashboard itself and unrelated processes. Match names
+  // inside the write so an app deleted during a poll cannot break the batch.
+  // 150 rows x 5 parameters stays under SQLite's older 999-variable limit.
+  insertMetrics: async (samples) => {
+    const inserted = [];
+    for (let i = 0; i < samples.length; i += 150) {
+      const batch = samples.slice(i, i + 150);
+      const rows = await dbAll(
+        `WITH samples(name, ts, cpu, memory, uptime_ms) AS (
+           VALUES ${batch.map(() => '(?, ?, ?, ?, ?)').join(', ')}
+         )
+         INSERT INTO metrics (app_name, ts, cpu, memory, uptime_ms)
+         SELECT s.name, s.ts, s.cpu, s.memory, s.uptime_ms
+         FROM samples s JOIN apps a ON a.name = s.name
+         RETURNING app_name`,
+        batch.flatMap(s => [s.name, s.ts, s.cpu, s.memory, s.uptimeMs ?? null])
+      );
+      inserted.push(...rows.map(r => r.app_name));
+    }
+    return inserted;
+  },
 
   getLatestMetric: (appName) => dbGet(
     'SELECT ts, cpu, memory, uptime_ms FROM metrics WHERE app_name = ? ORDER BY ts DESC, id DESC LIMIT 1',
     [appName]
+  ),
+
+  // One index seek per app via idx_metrics_app_ts (id is the rowid
+  // tie-breaker), without loading or ranking the whole history.
+  getLatestMetricsByAppId: () => dbAll(
+    `SELECT a.id AS app_id, m.ts, m.cpu, m.memory, m.uptime_ms
+     FROM apps a JOIN metrics m ON m.id = (
+       SELECT id FROM metrics WHERE app_name = a.name
+       ORDER BY ts DESC, id DESC LIMIT 1
+     )`
   ),
 
   getMetricHistory: (appName) => dbAll(

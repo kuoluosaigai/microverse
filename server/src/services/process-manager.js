@@ -380,8 +380,8 @@ class ProcessManager {
         status: p.pm2_env.status,
         pid: p.pid,
         uptime: p.pm2_env.pm_uptime,
-        memory: p.monit.memory,
-        cpu: p.monit.cpu
+        memory: p.monit?.memory,
+        cpu: p.monit?.cpu
       }));
     } catch (error) {
       throw new Error(`Failed to list PM2 processes: ${error.message}`);

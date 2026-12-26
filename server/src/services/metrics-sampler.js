@@ -20,10 +20,15 @@ const { queries } = require('../db');
 // DELETE...NOT IN(SELECT) bookkeeping on the shared DB connection by N.
 const PRUNE_EVERY_TICKS = 6;
 
+function toSample(row) {
+  return { ts: row.ts, cpu: row.cpu, memory: row.memory, uptimeMs: row.uptime_ms };
+}
+
 class MetricsSampler {
   constructor() {
     this.timer = null;
     this.tickCount = 0;
+    this.sampling = false;
   }
 
   start() {
@@ -42,6 +47,8 @@ class MetricsSampler {
   }
 
   async _tick() {
+    if (this.sampling) return;
+    this.sampling = true;
     const cap = config.deployment.metricsMaxSamples;
     this.tickCount += 1;
     const prune = this.tickCount % PRUNE_EVERY_TICKS === 1; // first tick + every 6th
@@ -52,34 +59,42 @@ class MetricsSampler {
       // monit:{cpu:0,memory:0}, so sampling stopped apps would push misleading
       // zero-samples + a growing uptime. Absence of new rows freezes an app's
       // history at its last good sample.
-      for (const p of all.filter(x => x.status === 'online')) {
-        await queries.insertMetric(p.name, {
+      const samples = all
+        .filter(p => p.status === 'online' && Number.isFinite(p.cpu) && Number.isFinite(p.memory))
+        .map(p => ({
+          name: p.name,
           ts,
           cpu: p.cpu,
           memory: p.memory,
           uptimeMs: p.uptime ? ts - p.uptime : 0,
-        });
-        if (prune) {
-          await queries.pruneMetrics(p.name, cap);
-        }
+        }));
+      const names = await queries.insertMetrics(samples);
+      if (prune) {
+        for (const name of new Set(names)) await queries.pruneMetrics(name, cap);
       }
     } catch (err) {
       // PM2 unavailable or jlist failed — warn and skip; never crash the loop.
       console.warn(`MetricsSampler tick failed: ${err.message}`);
+    } finally {
+      this.sampling = false;
     }
   }
 
   /** Latest sample for an app, or null (stopped/never seen). */
   async getLatest(name) {
     const row = await queries.getLatestMetric(name);
-    if (!row) return null;
-    return { ts: row.ts, cpu: row.cpu, memory: row.memory, uptimeMs: row.uptime_ms };
+    return row ? toSample(row) : null;
+  }
+
+  async getLatestByAppId() {
+    const rows = await queries.getLatestMetricsByAppId();
+    return new Map(rows.map(row => [row.app_id, toSample(row)]));
   }
 
   /** Sample history for an app, oldest first (empty array if none). */
   async getHistory(name) {
     const rows = await queries.getMetricHistory(name);
-    return rows.map(r => ({ ts: r.ts, cpu: r.cpu, memory: r.memory, uptimeMs: r.uptime_ms }));
+    return rows.map(toSample);
   }
 }
 

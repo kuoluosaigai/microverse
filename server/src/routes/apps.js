@@ -29,11 +29,14 @@ const router = express.Router();
 // Get all applications (with latest resource metrics attached)
 router.get('/apps', async (req, res, next) => {
   try {
-    const apps = await AppManager.getAllApps();
-    const withMetrics = await Promise.all(apps.map(async app => ({
+    const [apps, latest] = await Promise.all([
+      AppManager.getAllApps(),
+      metricsSampler.getLatestByAppId()
+    ]);
+    const withMetrics = apps.map(app => ({
       ...app,
-      metrics: await metricsSampler.getLatest(app.name)
-    })));
+      metrics: latest.get(app.id) ?? null
+    }));
 
     res.json({
       success: true,
