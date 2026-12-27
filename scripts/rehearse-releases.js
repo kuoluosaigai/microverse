@@ -16,7 +16,7 @@ Object.assign(process.env, {
   SESSION_SECRET: require('node:crypto').randomBytes(32).toString('hex'),
   PM2_HOME: path.join(root, 'pm2'), DB_PATH: path.join(root, 'main.sqlite'),
   APPS_DIR: path.join(root, 'apps'), PROXY_ENABLED: 'false', APP_PORT_MIN: '42101',
-  APP_PORT_MAX: '42130', APP_READY_TIMEOUT_MS: '12000', BLUE_GREEN_DRAIN_MS: '1500',
+  APP_PORT_MAX: '42130', APP_READY_TIMEOUT_MS: '12000', BLUE_GREEN_DRAIN_MS: '1500', BLUE_GREEN_OBSERVE_MS: '2500',
   GIT_REQUIRE_CI: 'false', GIT_POLL_ENABLED: 'true', UPDATE_WINDOW: '', UPDATE_NOTIFY_URL: '',
   UPDATE_GITHUB_TOKEN: '', SELF_UPDATE_ENABLED: 'false', APP_RUNTIME_ROOT: '', BACKUP_DIR: '',
   npm_config_fund: 'false', npm_config_audit: 'false', VUE_APP_WS_URL: ''
@@ -36,11 +36,20 @@ function git(...args) {
     { cwd: repo, encoding: 'utf8' }).trim();
 }
 
-async function chat(url) {
+async function chat(url, switchRelease) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
     async function join() {
       const page = await browser.newPage({ reducedMotion: 'reduce' });
+      await page.addInitScript(() => {
+        window.closedCodes = [];
+        window.WebSocket = class extends window.WebSocket {
+          constructor(...args) {
+            super(...args);
+            this.addEventListener('close', event => window.closedCodes.push(event.code));
+          }
+        };
+      });
       await page.goto(url + '/#room=nebula');
       await page.locator('.boot__hint').click();
       await page.locator('.gate').click();
@@ -53,6 +62,16 @@ async function chat(url) {
     await a.locator('.chat__field').press('Enter');
     await b.locator('.chat__body').filter({ hasText: 'rehearsal message' }).waitFor();
     console.log('Two independent browsers exchanged chat messages');
+    await switchRelease();
+    for (const page of [a, b]) {
+      await page.waitForFunction(() => window.closedCodes.length > 0, null, { timeout: 12000 });
+      assert.equal(await page.evaluate(() => window.closedCodes[0]), 1012);
+      await page.locator('.chat__field:enabled').waitFor({ timeout: 15000 });
+    }
+    await a.locator('.chat__field').fill('after reconnection');
+    await a.locator('.chat__field').press('Enter');
+    await b.locator('.chat__body').filter({ hasText: 'after reconnection' }).waitFor({ timeout: 15000 });
+    console.log('Both WebSockets closed with 1012, rejoined and exchanged messages');
   } finally { await browser.close(); }
 }
 
@@ -80,11 +99,9 @@ async function checkStaticRecovery() {
   await queries.setHealth(app.id, '/ready.txt', '200', true, 1);
   const started = await Deploy.deployApp(app.id);
   const url = 'http://127.0.0.1:' + started.port + '/ready.txt';
-  const read = async () => {
-    const response = await fetch(url, { headers: { Connection: 'close' }, signal: AbortSignal.timeout(2000) });
-    await response.body?.cancel();
-    return response.status;
-  };
+  // fetch may reuse an idle socket from the previous release even with
+  // Connection: close. Test new traffic with the same fresh probe as production.
+  const read = () => require('../server/src/services/readiness').probe(started.port, '/ready.txt', 2000);
   // Exercise both static blue/green and the in-place recovery fallback.
   fs.writeFileSync(path.join(fixture, 'ready.txt'), 'green');
   commit('commit', '-qam', 'New static release');
@@ -92,10 +109,45 @@ async function checkStaticRecovery() {
   await scheduler.syncApp(app.id);
   assert.equal((await queries.getAppGitSource(app.id)).deployed_commit, good);
   assert.equal(await (await fetch(url)).text(), 'green');
+  const before = await queries.getAppById(app.id);
+  const config = require('../server/src/config').deployment;
+  config.backupDir = path.join(root, 'archives');
+  const stamp = Date.now();
+  await require('../server/src/services/scheduled-backups').snapshot(started, stamp);
+  const zip = new (require('adm-zip'))(path.join(config.backupDir, app.id + '-' + app.name, 'microverse-' + stamp + '.zip'));
+  assert.equal(zip.readAsText('files/ready.txt'), 'green');
+  assert.equal(JSON.parse(zip.readAsText('microverse-manifest.json')).revision, good);
+  console.log('Queued archive contains the current release and SHA');
+  fs.writeFileSync(path.join(fixture, 'ready.txt'), 'candidate');
+  commit('commit', '-qam', 'Lose readiness after receiving traffic');
+  const candidate = commit('rev-parse', 'HEAD');
+  const job = scheduler.syncApp(app.id);
+  const deadline = Date.now() + 30000;
+  let live;
+  do {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    live = await queries.getAppById(app.id);
+  } while (live.path === before.path && Date.now() < deadline);
+  try {
+    assert.notEqual(live.path, before.path);
+    assert.equal((await queries.getAppGitSource(app.id)).deployed_commit, good);
+    fs.unlinkSync(path.join(live.path, 'ready.txt'));
+    assert.equal(await read(), 404);
+  } finally { await job; }
+  const recovered = await queries.getAppGitSource(app.id);
+  assert.equal(recovered.auto_update, 0);
+  assert.equal(recovered.deployed_commit, good);
+  assert.equal(recovered.pending_restart, null);
+  assert.equal((await queries.getDeployJob(app.id)).status, 'failed');
+  assert.equal((await queries.getDeploymentHistory(app.id))[0].revision, candidate);
+  assert.equal((await queries.getAppById(app.id)).path, before.path);
+  assert.equal(await (await fetch(url)).text(), 'green');
+  console.log('Reverted post-cutover failure and kept the confirmed SHA');
   await Deploy.stopApp(app.id);
   assert.equal((await queries.setHealth(app.id, '/ready.txt', '200', true, 0)).changes, 1);
   const next = await Deploy.deployApp(app.id);
   assert.equal(next.port, started.port);
+  await queries.setGitAutoUpdate(app.id, true);
   commit('rm', '-q', 'ready.txt');
   commit('commit', '-qm', 'Missing readiness file');
   require('../server/src/config').deployment.readyTimeoutMs = 3500;
@@ -150,7 +202,6 @@ async function run() {
   assert.equal(await probe(), 204);
   assert.equal(initial.git.deployed_commit, base);
   console.log('Blue ready', base, initial.port);
-  await chat(url);
   const codes = [];
   let probing = true;
   const loop = (async () => {
@@ -164,7 +215,7 @@ async function run() {
     fs.appendFileSync(entry, '\n<!-- release-marker -->\n');
     git('commit', '-qam', 'Healthy candidate');
     const stable = git('rev-parse', 'HEAD');
-    await scheduler.syncApp(id);
+    await chat(url, () => scheduler.syncApp(id));
     const green = await queries.getAppById(id);
     const promoted = await queries.getAppGitSource(id);
     assert.equal(promoted.deployed_commit, stable, promoted.last_error);
@@ -202,7 +253,8 @@ async function run() {
   assert.equal((await queries.releaseSlots(id)).length, 0);
   await checkStaticRecovery();
   assert.deepEqual(notifications.map(n => [n.event, n.app, n.status]), [
-    ['update_failed', 'cross-chat', 'failed'], ['update_failed', 'static-check', 'failed']
+    ['update_failed', 'cross-chat', 'failed'], ['update_failed', 'static-check', 'failed'],
+    ['update_failed', 'static-check', 'failed']
   ]);
   console.log('Verified pause and failure notification for each rejected release');
   assert.equal((await PM.getAllProcessStatus()).length, 0);

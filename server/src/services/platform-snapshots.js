@@ -1,0 +1,157 @@
+// Kept independent of src/db: the detached updater must never migrate the
+// platform's live database when it loads backup helpers.
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
+const { deployment, database } = require('../config');
+const { publish, read } = require('../utils/atomic-json');
+const { withDatabase, verifyDatabase, listSnapshots, prune, mirror, mirrorTarget } = require('./snapshots');
+
+const statusFile = dir => path.join(path.dirname(dir), 'snapshot-status.json');
+const copyDatabase = (source, dest) => withDatabase(source, query => query('VACUUM INTO ?', [dest]));
+const filename = time => new Date(time).toISOString().replace(/[:.]/g, '-') + '.sqlite';
+const month = time => new Date(time).toISOString().slice(0, 7);
+
+// One publisher across scheduled snapshots and the detached updater.
+// Exclusive creation prevents a concurrent rotation touching a pending copy.
+async function lock(dir) {
+  const file = path.join(dir, '.publishing');
+  for (let count = 0; count < 80; count++) {
+    try {
+      await fs.writeFile(file, String(process.pid), { flag: 'wx', mode: 0o600 });
+      return async () => fs.rm(file, { force: true });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const pid = Number(await fs.readFile(file, 'utf8').catch(() => ''));
+      if (pid > 0) {
+        try { process.kill(pid, 0); }
+        catch (err) { if (err.code === 'ESRCH') await fs.rm(file, { force: true }); }
+      }
+      await sleep(250);
+    }
+  }
+  throw new Error('Snapshot publication in progress');
+}
+
+async function replicate(dir, name, status, now, options) {
+  if (options.snapshotMirror) {
+    const result = await mirror(path.join(dir, name), options.snapshotMirror, options);
+    status.sameDevice = result.sameDevice;
+    status.mirroredAt = now;
+  }
+  status.outcome = 'success';
+  try { await prune(dir, options.snapshotKeep, name); }
+  catch { status.outcome = 'rotation'; }
+}
+
+async function create(dir, source, { now = Date.now(), copy = copyDatabase, options = deployment } = {}) {
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const release = await lock(dir);
+  let staging;
+  try {
+    const status = (await read(statusFile(dir))) || {};
+    status.attemptedAt = now;
+    status.outcome = 'failed';
+    try {
+      const name = filename(now);
+      const file = path.join(dir, name);
+      staging = await fs.mkdtemp(path.join(dir, '.snapshot-'));
+      const temp = path.join(staging, 'platform.sqlite');
+      await copy(source, temp);
+      await fs.chmod(temp, 0o600);
+      if (!(await fs.stat(temp)).size) throw new Error('Empty snapshot');
+      await verifyDatabase(temp);
+      await fs.rename(temp, file);
+      status.savedAt = now;
+      await replicate(dir, name, status, now, options);
+      return { file, rotationFailed: status.outcome === 'rotation' };
+    } finally { await publish(statusFile(dir), status); }
+  } finally {
+    try { if (staging) await fs.rm(staging, { recursive: true, force: true }); }
+    finally { await release(); }
+  }
+}
+
+// Compare persisted login records and proxy bindings without using credentials
+// for a real session or starting any application code.
+async function inventory(file) {
+  return withDatabase(file, async query => JSON.stringify([
+    await query('SELECT id,username,password_hash FROM users ORDER BY id'),
+    await query('SELECT id,name,deploy_type FROM apps ORDER BY id'),
+    await query('SELECT host,target_type,target_port,target_app_id FROM proxy_routes ORDER BY host')
+  ]));
+}
+
+// Run the same restore as the operator CLI. A supplied migration bundle
+// also verifies the app and runtime files against its manifest.
+async function rehearse(dir, source, databaseOnly = true) {
+  const scratch = await fs.mkdtemp(path.join(dir, '.restore-'));
+  const target = path.join(scratch, 'instance');
+  try {
+    const count = await require('../../../scripts/recovery').restore(source, target, databaseOnly);
+    const before = databaseOnly ? source : path.join(source, 'platform.sqlite');
+    const restored = path.join(target, 'platform.sqlite');
+    if (await inventory(before) !== await inventory(restored)) throw new Error('Restored metadata mismatch');
+    await withDatabase(restored, async query => {
+      const rows = await query("SELECT count(*) AS n FROM apps WHERE status='stopped' AND port IS NULL");
+      if (rows[0].n !== count || (await query('SELECT 1 FROM app_git_source WHERE auto_update=1')).length) {
+        throw new Error('Restored application state mismatch');
+      }
+    });
+  } finally { await fs.rm(scratch, { recursive: true, force: true }); }
+}
+
+async function run(dir, source = database.path, now = Date.now(), options = deployment) {
+  const previous = await read(statusFile(dir));
+  if (!previous?.savedAt || now - previous.savedAt >= options.snapshotHours * 3600000 ||
+      !(await listSnapshots(dir)).includes(filename(previous.savedAt))) {
+    await create(dir, source, { now, options });
+  }
+  const release = await lock(dir);
+  try {
+    const status = await read(statusFile(dir));
+    const latest = filename(status.savedAt);
+    // Retry a failed copy using the existing verified image. An offline
+    // mount must not cause a new full local snapshot every 15 minutes.
+    if (status.outcome === 'failed' && status.attemptedAt === status.savedAt) {
+      await replicate(dir, latest, status, now, options);
+      await publish(statusFile(dir), status);
+    }
+    if (status.verifiedAt && month(status.verifiedAt) === month(now) &&
+        (!options.recoveryBundle || (status.bundleAt && month(status.bundleAt) === month(now)))) return;
+    const local = path.join(dir, latest);
+    try {
+      const image = options.snapshotMirror ?
+        path.join((await mirrorTarget(local, options.snapshotMirror, options)).dir, latest) : local;
+      await rehearse(dir, image);
+      status.verifiedAt = now;
+      if (options.recoveryBundle) {
+        await rehearse(dir, await fs.realpath(options.recoveryBundle), false);
+        status.bundleAt = now;
+      }
+      status.restoreFailed = false;
+    } catch (error) {
+      status.restoreFailed = true;
+      throw error;
+    } finally { await publish(statusFile(dir), status); }
+  } finally { await release(); }
+}
+
+let timer, running;
+function start() {
+  if (timer) return;
+  const tick = async () => {
+    const update = require('./update-manager');
+    if (running || update.isUpdateRunning()) return;
+    running = true;
+    try { await run(update.getPaths().backupsDir); }
+    catch (error) { console.warn('[snapshots] Scheduled backup or recovery failed:', error.message); }
+    finally { running = false; }
+  };
+  timer = setInterval(tick, 15 * 60000);
+  timer.unref();
+  tick();
+}
+function stop() { clearInterval(timer); timer = null; }
+
+module.exports = { create, run, start, stop, rehearse, copyDatabase, statusFile };

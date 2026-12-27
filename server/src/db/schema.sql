@@ -263,3 +263,63 @@ CREATE TABLE IF NOT EXISTS release_directories (
   app_id INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
   path TEXT NOT NULL UNIQUE
 );
+
+-- Kept independently of PM2 so a replacement worker can distinguish
+-- unconfirmed traffic from an already committed release during drain.
+CREATE TABLE IF NOT EXISTS release_progress (
+  app_id INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+  base_dir TEXT NOT NULL, base_sha TEXT, target_dir TEXT NOT NULL, target_sha TEXT,
+  phase TEXT NOT NULL, started INTEGER NOT NULL, deadline INTEGER, finished INTEGER,
+  peak_cpu REAL, peak_memory INTEGER
+);
+
+-- Only archive identifiers are retained, never filesystem paths.
+CREATE TABLE IF NOT EXISTS archive_revisions (
+  app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+  saved_at INTEGER NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(app_id, saved_at)
+);
+CREATE INDEX IF NOT EXISTS archive_revision_lookup ON archive_revisions(app_id,revision,saved_at);
+
+-- Track per-job samples as they arrive. Keep peaks with the bounded history
+-- even when the metrics sampler rotates individual readings.
+CREATE TABLE IF NOT EXISTS job_samples (
+  app_id INTEGER PRIMARY KEY REFERENCES app_deploy_job(app_id) ON DELETE CASCADE,
+  started INTEGER NOT NULL, peak_cpu REAL, peak_memory INTEGER, history_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS deployment_stats (
+  history_id INTEGER PRIMARY KEY REFERENCES deployment_history(id) ON DELETE CASCADE,
+  duration_ms INTEGER, peak_cpu REAL, peak_memory INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS measure_new_job AFTER INSERT ON app_deploy_job
+WHEN NEW.status='running' BEGIN
+  DELETE FROM job_samples WHERE app_id=NEW.app_id;
+  INSERT INTO job_samples(app_id,started) VALUES(NEW.app_id,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER));
+END;
+CREATE TRIGGER IF NOT EXISTS measure_next_job AFTER UPDATE OF started_at ON app_deploy_job
+WHEN NEW.status='running' BEGIN
+  DELETE FROM job_samples WHERE app_id=NEW.app_id;
+  INSERT INTO job_samples(app_id,started) VALUES(NEW.app_id,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER));
+END;
+CREATE TRIGGER IF NOT EXISTS track_job_sample AFTER INSERT ON metrics
+BEGIN
+  UPDATE job_samples SET peak_cpu=MAX(COALESCE(peak_cpu,0),NEW.cpu), peak_memory=MAX(COALESCE(peak_memory,0),NEW.memory)
+   WHERE app_id=(SELECT a.id FROM apps a JOIN app_deploy_job j ON a.id=j.app_id
+                 WHERE a.name=NEW.app_name AND j.status='running') AND NEW.ts>=started;
+END;
+CREATE TRIGGER IF NOT EXISTS attach_job_metrics AFTER INSERT ON deployment_history
+BEGIN
+  UPDATE job_samples SET history_id=NEW.id WHERE app_id=NEW.app_id AND EXISTS
+    (SELECT 1 FROM app_deploy_job WHERE app_id=NEW.app_id AND
+      ((NEW.kind='git' AND kind='pull' AND status='running') OR (NEW.kind='start' AND kind='start')));
+  INSERT OR REPLACE INTO deployment_stats(history_id,duration_ms,peak_cpu,peak_memory)
+    SELECT NEW.id, MAX(0,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)-started),peak_cpu,peak_memory
+    FROM job_samples WHERE app_id=NEW.app_id AND history_id=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS finalize_pull_metrics AFTER UPDATE OF status ON app_deploy_job
+WHEN NEW.kind='pull' AND OLD.status='running' AND NEW.status IN ('failed','succeeded')
+BEGIN
+  UPDATE deployment_stats SET (duration_ms,peak_cpu,peak_memory)=(
+    SELECT MAX(0,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)-started),peak_cpu,peak_memory
+    FROM job_samples WHERE app_id=NEW.app_id)
+    WHERE history_id=(SELECT history_id FROM job_samples WHERE app_id=NEW.app_id);
+END;

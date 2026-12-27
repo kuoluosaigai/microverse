@@ -25,7 +25,7 @@ export function startPolling(task, delay, page = document) {
     } finally {
       if (current === request) {
         current = null
-        if (!stopped && !page.hidden) timer = setTimeout(tick, delay)
+        if (!stopped && !page.hidden) timer = setTimeout(tick, typeof delay === 'function' ? delay() : delay)
       }
     }
   }

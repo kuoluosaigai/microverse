@@ -71,3 +71,17 @@ test('notification includes no command output or credentials and does not follow
   assert.equal(appEnv().UPDATE_GITHUB_TOKEN, undefined);
   assert.equal(appEnv().UPDATE_NOTIFY_URL, undefined);
 });
+
+test('build, Git and PM2 inherit only stage-specific variables', t => {
+  const env = { ...process.env };
+  t.after(() => { process.env = env; });
+  Object.assign(process.env, { SESSION_SECRET: 'test', ADMIN_PASSWORD: 'test', THIRD_PARTY_TOKEN: 'test',
+    PM2_HOME: '/pm', SSH_AUTH_SOCK: '/agent', NPM_CONFIG_CACHE: '/cache', NODE_OPTIONS: 'test' });
+  for (const stage of ['build','git','runtime']) {
+    const values = appEnv(stage);
+    for (const name of ['SESSION_SECRET','ADMIN_PASSWORD','THIRD_PARTY_TOKEN','NODE_OPTIONS']) assert.ok(!(name in values));
+    assert.equal(values.SSH_AUTH_SOCK, stage === 'git' ? '/agent' : undefined);
+    assert.equal(values.NPM_CONFIG_CACHE, stage === 'build' ? '/cache' : undefined);
+    assert.equal(values.PM2_HOME, stage === 'runtime' ? '/pm' : undefined);
+  }
+});

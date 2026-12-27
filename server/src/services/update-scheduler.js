@@ -47,7 +47,7 @@ async function syncApp(id, webhook = false) {
       terminal = { ok: false, message: result.error };
       await queries.setGitAutoUpdate(id, false);
       await record('paused');
-      await policy.notifyFailure({ app: app.name, sha: sha || source.remote_commit, status: 'failed', step: 'git' });
+      await policy.notifyFailure({ app: app.name, sha: sha || source.remote_commit, status: 'failed', step: result.step || 'git' });
       return;
     }
     const latest = await queries.getAppGitSource(id);

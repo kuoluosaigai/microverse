@@ -51,27 +51,19 @@ async function checkActions(remote, branch, sha, request = fetch) {
 // contain credentials and must never become part of a notification.
 async function notifyFailure({ app, sha, status, step }, request = fetch) {
   console.warn('[update]', app || 'Microverse', status, step || '', sha?.slice(0, 8) || '');
-  await postNotification({ event: 'update_failed', app: app || null, sha, status, step }, request);
+  return postNotification({ event: 'update_failed', app: app || null, sha, status, step }, request);
 }
 
 async function notifyDisk(event, volume, freeMb, thresholdMb) {
   console.warn('[storage]', event, volume, freeMb, thresholdMb);
-  await postNotification({ event, volume, freeMb, thresholdMb }, fetch);
+  return postNotification({ event, volume, freeMb, thresholdMb }, fetch);
 }
 
 async function postNotification(payload, request) {
   if (!automation.notifyUrl) return;
-  try {
-    const res = await request(automation.notifyUrl, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    await res.body?.cancel();
-    if (!res.ok) throw new Error();
-  } catch {
-    console.warn('[update] Failure notification not delivered. Check UPDATE_NOTIFY_URL.');
-  }
+  const queue = require('./notifications');
+  if (request !== fetch) return queue.deliver(payload, require('node:crypto').randomUUID(), request);
+  return queue.enqueue(payload);
 }
 
 module.exports = { inWindow, checkActions, notifyFailure, notifyDisk, githubRepo };

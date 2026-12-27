@@ -62,3 +62,9 @@ temp/
 
 # Demo applications for testing
 demo/
+
+# Local gateway control and delivery journal
+*.sqlite.routes/
+*.db.routes/
+*.notifications.sqlite-journal
+data/snapshot-status.json

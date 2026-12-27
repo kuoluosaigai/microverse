@@ -4,7 +4,10 @@ const { dbAll } = require('../db');
 const { database, deployment } = require('../config');
 const { getAppsDir } = require('../utils/path-helper');
 const Update = require('./update-manager');
-const { listSnapshots } = require('./snapshots');
+const { listSnapshots, mirrorTarget } = require('./snapshots');
+const { read } = require('../utils/atomic-json');
+const { statusFile } = require('./platform-snapshots');
+const notifications = require('./notifications');
 const policy = require('./update-policy');
 
 function locations() {
@@ -63,7 +66,8 @@ function monitor() {
       }
       const old = previous.get(volume) || 'ok';
       if (old === status) continue;
-      await notify(status === 'ok' ? 'disk_recovered' : status, volume, freeMb, thresholdMb);
+      const delivery = await notify(status === 'ok' ? 'disk_recovered' : status, volume, freeMb, thresholdMb);
+      if (delivery === 'failed') continue;
       if (status === 'ok') previous.delete(volume);
       else previous.set(volume, status);
     }
@@ -93,7 +97,24 @@ async function report(now = Date.now()) {
   for (const disk of disks) {
     if (disk.status !== 'ok') items.push({ code: disk.status, volume: disk.volume, action: 'storage' });
   }
-  const snapshots = await listSnapshots(Update.getPaths().backupsDir).catch(() => null);
+  const dir = Update.getPaths().backupsDir;
+  const [snapshots, last, deliveries, releases] = await Promise.all([
+    listSnapshots(dir).catch(() => null), read(statusFile(dir)).catch(() => null),
+    notifications.history().catch(() => null), require('./release-progress').summary()
+  ]);
+  if (!deliveries || deliveries.some(row => row.state === 'failed')) {
+    items.push({ code: 'delivery_error', action: 'storage' });
+  }
+  if (last?.outcome === 'failed' || last?.outcome === 'rotation' || last?.restoreFailed ||
+      (last?.savedAt && (!snapshots?.length || now - last.savedAt > deployment.snapshotHours * 3600000 + 1800000))) {
+    items.push({ code: 'snapshot_failed', action: 'storage' });
+  }
+  if (deployment.snapshotMirror) {
+    try {
+      const volume = await mirrorTarget(path.join(dir, 'snapshot'), deployment.snapshotMirror, deployment);
+      if (volume.sameDevice) items.push({ code: 'mirror_local', action: 'storage' });
+    } catch { items.push({ code: 'mirror_error', action: 'storage' }); }
+  }
   if (!snapshots) items.push({ code: 'snapshot_error', action: 'storage' });
   const platform = Update.automationInfo();
   if (platform.enabled && problems.has(platform.outcome)) {
@@ -118,7 +139,7 @@ async function report(now = Date.now()) {
       else if (row.checked_at >= cutoff && row.ok === 0) add('unhealthy', 'health');
     }
     if (problems.has(row.outcome)) add(row.outcome, 'git');
-    else if (row.pending_restart) add('restart', 'git');
+    else if (row.pending_restart && row.last_status !== 'updating') add('restart', 'git');
     else if (row.last_status === 'failed' || row.job === 'failed') add('deploy_failed', 'history');
     if (deployment.backupDir) {
       if (['failed', 'capacity', 'rotation'].includes(row.backup)) add('backup_' + row.backup, 'backup');
@@ -127,7 +148,12 @@ async function report(now = Date.now()) {
       }
     }
   }
-  return { items, disks, snapshots: { count: snapshots?.length ?? null, keep: deployment.snapshotKeep }, checkedAt: now };
+  return { items, disks, releases, deliveries: deliveries || [], snapshots: {
+    count: snapshots?.length ?? null, keep: deployment.snapshotKeep, hours: deployment.snapshotHours,
+    savedAt: last?.savedAt, mirroredAt: deployment.snapshotMirror ? last?.mirroredAt : undefined,
+    verifiedAt: last?.verifiedAt, bundleAt: deployment.recoveryBundle ? last?.bundleAt : undefined,
+    mirror: !!deployment.snapshotMirror
+  }, checkedAt: now };
 }
 
 module.exports = { report, inspectDisks, monitor, start, stop };

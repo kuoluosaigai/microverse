@@ -138,7 +138,7 @@ async function restore(source, dest, databaseOnly = false) {
     await withDatabase(db, async query => {
       await query('BEGIN IMMEDIATE');
       const tables = new Set((await query("SELECT name FROM sqlite_master WHERE type='table'")).map(row => row.name));
-      for (const name of ['release_slots', 'release_directories', 'app_deploy_job', 'app_deploy_state', 'process_observation',
+      for (const name of ['job_samples', 'archive_revisions', 'release_progress', 'release_slots', 'release_directories', 'app_deploy_job', 'app_deploy_state', 'process_observation',
         'http_observation', 'metrics', 'app_update_status', 'scheduled_backup_status']) {
         if (tables.has(name)) await query('DELETE FROM ' + name);
       }

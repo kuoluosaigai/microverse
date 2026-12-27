@@ -150,3 +150,15 @@ test('a deployment finishing during compression cannot replace the last schedule
   await agent.get(url).expect(404);
   assert.equal(await queries.getBackupStatus(app.id), undefined);
 });
+
+test('manual archives wait for a confirmed working tree', async () => {
+  const app = await AppManager.createApp('manual-backup', 'npm', { url: 'https://github.com/o/r' });
+  const url = '/api/apps/' + app.id;
+  await queries.claimGitSync(app.id);
+  await agent.get(url + '/backup').expect(409);
+  await queries.setPendingRestart(app.id, 'a'.repeat(40));
+  await queries.finishGitSync(app.id, { status: 'failed' });
+  await agent.get(url + '/backup-size').expect(409);
+  await queries.finishGitSync(app.id, { status: 'success', deployedCommit: 'a'.repeat(40) });
+  await agent.get(url + '/backup-size').expect(200);
+});

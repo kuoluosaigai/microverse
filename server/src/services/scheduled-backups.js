@@ -4,34 +4,34 @@ const { randomUUID } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 const { deployment } = require('../config');
 const { queries } = require('../db');
-const AppManager = require('./app-manager');
 const BackupManager = require('./backup-manager');
 const { storageDir } = require('./app-storage');
 
-async function snapshot(app, now = Date.now()) {
+async function snapshot(target, now = Date.now()) {
+  const id = typeof target === 'object' ? target.id : target;
   if (!deployment.backupDir) return;
   let result;
   try {
-    result = await saveArchive(app, now);
+    result = await saveArchive(id, now);
   } catch (error) {
     const reason = error.code === 'BACKUP_CAPACITY' ? 'capacity' : 'failed';
-    await queries.recordBackup(app.id, now, reason);
+    await queries.recordBackup(id, now, reason);
     throw error;
   }
-  if (result) await queries.recordBackup(app.id, now, result.outcome, result.bytes);
+  if (result) await queries.recordBackup(id, now, result.outcome, result.bytes, result.revision);
 }
 
-async function saveArchive(app, now) {
+async function saveArchive(id, now) {
+  // Never use metadata from the queue. Read directory, commit and generation
+  // in one SQLite statement, and reject even a round trip to the same slot.
+  const app = await queries.getBackupGuard(id);
+  if (!app || app.busy || app.pending_restart) return { outcome: 'deferred' };
   const { backupDir, backupHours, backupKeep, restoreLimit, extractLimit } = deployment;
   const dir = await storageDir(backupDir, app);
   const names = (await fs.promises.readdir(dir))
     .filter(name => /^microverse-\d{13}\.zip$/.test(name)).sort().reverse();
   if (names.length && now - Number(names[0].slice('microverse-'.length, -4)) < backupHours * 3600000) return;
 
-  // Do not block a release for an archive. A fresh DB check is required
-  // here: the scheduler may have read the application list minutes ago.
-  const before = await queries.getBackupGuard(app.id);
-  if (!before || before.busy) return { outcome: 'deferred' };
   const temp = path.join(dir, randomUUID() + '.part');
   try {
     const { stream, stats } = await BackupManager.createBackup(app, { includeEnv: false });
@@ -43,16 +43,21 @@ async function saveArchive(app, now) {
       throw error;
     }
     const after = await queries.getBackupGuard(app.id);
-    if (!after || after.busy || after.generation !== before.generation) return { outcome: 'deferred' };
+    if (!after || after.busy || after.pending_restart || after.generation !== app.generation ||
+        after.path !== app.path || after.revision !== app.revision) return { outcome: 'deferred' };
     // Rotate only after a complete new archive has been published.
     await fs.promises.rename(temp, path.join(dir, 'microverse-' + now + '.zip'));
-    const result = { outcome: 'success', bytes: output.bytesWritten };
+    if (app.revision) await queries.saveArchiveRevision(id, now, app.revision);
+    const result = { outcome: 'success', bytes: output.bytesWritten, revision: app.revision };
     for (const name of names.slice(backupKeep - 1)) {
       try { await fs.promises.unlink(path.join(dir, name)); }
       catch (error) {
         if (error.code !== 'ENOENT') result.outcome = 'rotation';
       }
     }
+    const retained = (await fs.promises.readdir(dir)).filter(name => /^microverse-\d{13}\.zip$/.test(name))
+      .map(name => Number(name.slice('microverse-'.length, -4)));
+    await queries.reconcileArchives(id, retained);
     return result;
   } finally {
     await fs.promises.rm(temp, { force: true });
@@ -65,10 +70,10 @@ async function run() {
   if (busy) return;
   busy = true;
   try {
-    for (const app of await AppManager.getAllApps()) {
+    for (const { id } of await queries.listBackupIds()) {
       if (!timer) break;
-      try { await snapshot(app); }
-      catch (error) { console.warn('Scheduled backup failed for ' + app.name, error.message); }
+      try { await snapshot(id); }
+      catch (error) { console.warn('Scheduled backup failed for app ' + id, error.message); }
     }
   } catch (error) {
     console.warn('Could not list applications for backup', error.message);

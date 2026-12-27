@@ -5,6 +5,10 @@ const config = require('../config');
 const { queries } = require('../db');
 const { getAppDir, getAppsDir, getProjectRoot } = require('../utils/path-helper');
 const Git = require('./git-lifecycle');
+const gateway = require('./gateway-state');
+const progress = require('./release-progress');
+const { observe, healthy } = require('./release-observer');
+const { notifyFailure } = require('./update-policy');
 const PM = require('./process-manager');
 const Npm = require('./npm-lifecycle');
 const Nginx = require('./nginx-lifecycle');
@@ -47,6 +51,7 @@ async function removeProcesses(names) {
 
 async function stop(app) {
   await removeProcesses([app.name, app.name + '.blue', app.name + '.green']);
+  await gateway.remove(config.database.path, app.id);
   await queries.freeSlots(app.id);
 }
 
@@ -56,6 +61,13 @@ async function recoverInterrupted({ app_id: id, pid }) {
   if (!(await queries.claimInterruptedRelease(id, pid)).changes) return;
   try {
     const app = await queries.getAppById(id);
+    const pending = await progress.current(id);
+    const binding = await queries.getAppGitSource(id);
+    if (pending?.phase === 'observing' && binding?.pending_restart && app.path === pending.target_dir) {
+      await rejectTraffic({ ...app, path: pending.base_dir }, pending.target_dir,
+        pending.target_sha, 'Interrupted during observation', {});
+      return;
+    }
     if (app.status === 'stopped') await stop(app);
     else {
       const dirs = directories(app);
@@ -63,8 +75,11 @@ async function recoverInterrupted({ app_id: id, pid }) {
       await removeProcesses([workerName(app, inactive)]);
     }
   } finally {
-    await queries.finishGitSync(id, { status: 'failed', error: 'Interrupted release. Verify the active revision.', pauseUpdates: true });
-    await queries.recordUpdateCheck(id, 'paused');
+    if ((await queries.getAppGitSource(id))?.last_status === 'updating') {
+      await queries.finishGitSync(id, { status: 'failed', error: 'Interrupted release. Verify the active revision.', pauseUpdates: true });
+      await queries.recordUpdateCheck(id, 'paused');
+      await progress.phase(id, 'interrupted', { final: true });
+    }
   }
 }
 
@@ -98,14 +113,16 @@ async function start(app, ctx) {
   if (!await PM.isPortAvailable(app.port)) throw new Error('Gateway port unavailable');
   try {
     await launch(app, app.path, ctx);
+    const epoch = await gateway.create(config.database.path, app.id);
     const settings = {
       name: app.name, script: path.join(getProjectRoot(), 'scripts', 'release-gateway.js'),
-      args: [path.resolve(config.database.path), String(app.id), String(app.port)],
+      args: [path.resolve(config.database.path), String(app.id), String(app.port), epoch],
       cwd: getProjectRoot(), interpreter: process.execPath, exec_mode: 'fork', force: true,
       autorestart: true, max_restarts: 5
     };
     await PM.startEcosystem(app, settings);
     await PM.waitUntilReady(app.name, app.port, undefined, app);
+    await progress.reset(app.id);
   } catch (error) {
     await stop(app).catch(() => {});
     throw error;
@@ -162,46 +179,108 @@ async function deploy(app, source, ctx = {}) {
   const dirs = directories(app);
   const dir = path.resolve(app.path) === dirs.blue ? dirs.green : dirs.blue;
   const candidate = workerName(app, dir);
-  const active = workerName(app);
-  if (!app.health_path || source.pending_restart) throw new Error('Resolve pending activation before blue/green');
+  if (!app.health_path || (source.pending_restart && !ctx.rollbackCommit)) throw new Error('Resolve pending activation before blue/green');
   const current = await queries.getAppById(app.id);
   if (app.path !== current.path || !current.blue_green || current.status !== 'running') {
     throw new Error('Active release changed. Refresh and retry.');
   }
-  await removeProcesses([candidate]);
-  const { sha, superseded } = await prepare(app, source, dir, ctx);
-  if (superseded) {
-    await queries.finishGitSync(app.id, { status: 'update_available', remoteCommit: superseded });
-    return { status: 'superseded', deployedCommit: source.deployed_commit };
-  }
-  if (sha === source.deployed_commit && !ctx.rollbackCommit) {
-    await queries.finishGitSync(app.id, { status: 'success', deployedCommit: sha });
-    return { status: 'up-to-date', deployedCommit: sha, error: null };
-  }
+  await progress.begin(app, source, dir);
+  let sha;
+  let switched = false;
   try {
+    await removeProcesses([candidate]);
+    const prepared = await prepare(app, source, dir, ctx);
+    if (prepared.superseded) {
+      await queries.finishGitSync(app.id, { status: 'update_available', remoteCommit: prepared.superseded });
+      await progress.phase(app.id, 'superseded', { final: true });
+      return { status: 'superseded', deployedCommit: source.deployed_commit };
+    }
+    sha = prepared.sha;
+    if (sha === source.deployed_commit && !ctx.rollbackCommit) {
+      await queries.finishGitSync(app.id, { status: 'success', deployedCommit: sha });
+      await progress.phase(app.id, 'current', { sha, final: true });
+      return { status: 'up-to-date', deployedCommit: sha, error: null };
+    }
+    await progress.phase(app.id, 'building', { sha });
     ctx.onStep?.(DEPLOY_STEP.VALIDATE);
     const validation = require('./app-manager').validateCheckout({ ...app, path: dir });
     if (!validation.valid) throw new Error(validation.message);
     await launch(app, dir, ctx);
     ctx.onStep?.(DEPLOY_STEP.PROXY);
-    // A stop or a dead gateway must not be reported as a successful cutover.
-    const edge = await PM.getProcessStatus(app.name);
-    if (edge.status !== 'online') throw new Error('Gateway offline');
+    if ((await PM.getProcessStatus(app.name)).status !== 'online') throw new Error('Gateway offline');
+    const deadline = Date.now() + config.deployment.observeMs;
+    await progress.phase(app.id, 'observing', { sha, deadline });
+    await progress.preview(app, dir, sha);
+    switched = true;
+    const slots = await queries.releaseSlots(app.id);
+    const port = slots.find(slot => slot.path === dir)?.port;
+    const check = async () => {
+      // Probe the candidate as well so a cached response from the old
+      // backend alone cannot approve the deployment.
+      if (!await healthy(app, app.port) || !await healthy(app, port)) return false;
+      const files = gateway.files(config.database.path, app.id);
+      const marker = await gateway.read(files.control);
+      if (!marker) return true;
+      const stats = await gateway.read(files.stats);
+      return !!stats && stats.epoch === marker.epoch && stats.current === port && Date.now() - stats.ts < 5000;
+    };
+    // Allow one gateway heartbeat after the switch before counting failures.
+    await sleep(450);
+    if (!await observe(check, deadline)) throw new Error('HTTP readiness failed after cutover');
     const result = await queries.finishGitSync(app.id, {
       status: 'success', deployedCommit: sha, promotePath: dir, pauseUpdates: !!ctx.rollbackCommit
     });
     if (!result.changes) throw new Error('Release binding disappeared');
   } catch (error) {
+    if (switched) return rejectTraffic(app, dir, sha, error.message, ctx);
     await removeProcesses([candidate]).catch(() => {});
+    await progress.phase(app.id, 'failed', { sha, final: true }).catch(() => {});
+    if (sha) {
+      if (!source.pending_restart) await queries.setPendingRestart(app.id, sha);
+      await queries.finishGitSync(app.id, { status: 'failed', error: error.message, recovered: !source.pending_restart });
+      return { status: 'failed', deployedCommit: source.deployed_commit, error: error.message };
+    }
     throw error;
   }
 
-  // Keep the deploy job claimed through drain. Never tear down the new live
-  // process on a housekeeping error after the atomic commit.
-  await sleep(config.deployment.drainMs);
-  try { await PM.deleteProcess(active); }
-  catch (error) { console.warn('[release] Could not retire', active, error.message); }
+  // After confirmation no cleanup exception may undo a successful cutover.
+  const ms = config.deployment.drainMs;
+  await progress.phase(app.id, 'draining', { deadline: Date.now() + ms }).catch(() => {});
+  await sleep(Math.max(0, ms - 800));
+  await retire(app, app.path, Math.min(800, ms));
+  await progress.phase(app.id, 'healthy', { final: true }).catch(() => {});
   return { status: 'success', deployedCommit: sha, error: null };
+}
+
+async function retire(app, dir, grace) {
+  try {
+    const slot = (await queries.releaseSlots(app.id)).find(s => s.path === dir);
+    if (slot && grace) {
+      await gateway.signal(config.database.path, app.id, { retire: slot.port }).catch(() => {});
+      await sleep(grace);
+    }
+    await removeProcesses([workerName(app, dir)]);
+  } catch (error) { console.warn('[release] Could not retire worker', app.id, error.message); }
+}
+
+// Only redirect back to a known, presently healthy backend. If both versions
+// are down leave the route unchanged and pause for an operator, never oscillate.
+async function rejectTraffic(app, dir, sha, reason, ctx) {
+  const old = (await queries.releaseSlots(app.id)).find(s => s.path === app.path);
+  const restored = !!old && await healthy(app, old.port) && await healthy(app, old.port);
+  const error = reason + (restored ? ' | Restored previous release' : ' | Previous release unavailable') +
+    ' | Auto-updates paused';
+  await gateway.switchRoute(config.database.path, app.id, () => queries.finishGitSync(app.id, {
+    status: 'failed', error, recovered: restored, pauseUpdates: true,
+    promotePath: restored ? app.path : null
+  }));
+  await queries.recordUpdateCheck(app.id, 'paused');
+  await progress.phase(app.id, restored ? 'reverted' : 'blocked', { sha, final: true });
+  if (restored) await retire(app, dir, 800);
+  if (ctx.reason !== 'webhook') {
+    await notifyFailure({ app: app.name, sha, status: 'failed', step: 'observation' });
+  }
+  return { status: 'failed', error, deployedCommit: (await queries.getAppGitSource(app.id))?.deployed_commit, step: 'observation' };
 }
 
 module.exports = { start, stop, deploy, directories, workerName, recoverInterrupted };

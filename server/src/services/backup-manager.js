@@ -113,6 +113,7 @@ class BackupManager {
     ]);
     const manifest = {
       version: 1,
+      revision: app.revision ?? git?.deployed_commit ?? null,
       name: app.name,
       deploy_type: app.deploy_type,
       env: includeEnv ? env : [],

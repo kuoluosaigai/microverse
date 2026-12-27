@@ -3,7 +3,7 @@ const http = require('http');
 const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
-const sqlite3 = require('sqlite3');
+const platformSnapshots = require('./platform-snapshots');
 const pathHelper = require('../utils/path-helper');
 const config = require('../config');
 const UpdateManager = require('./update-manager');
@@ -71,28 +71,6 @@ function defaultRunNpm(args, options = {}) {
 
 function defaultRunPm2(args, options = {}) {
   return ProcessManager.pm2Exec(args, options);
-}
-
-/**
- * Copy the SQLite database with `VACUUM INTO` (consistent snapshot, no WAL
- * coupling). Skipped by the caller when the DB file does not exist.
- */
-function defaultBackupDb(dbPath, destPath) {
-  return new Promise((resolve, reject) => {
-    const db = new sqlite3.Database(dbPath, sqlite3.OPEN_READONLY, (openErr) => {
-      if (openErr) {
-        reject(openErr);
-        return;
-      }
-      db.run('VACUUM INTO ?', [destPath], (runErr) => {
-        db.close((closeErr) => {
-          if (runErr) reject(runErr);
-          else if (closeErr) reject(closeErr);
-          else resolve();
-        });
-      });
-    });
-  });
 }
 
 /**
@@ -174,7 +152,7 @@ class SelfUpdater {
     this.runCommand = o.runCommand || defaultRunCommand;
     this.runNpm = o.runNpm || defaultRunNpm;
     this.runPm2 = o.runPm2 || defaultRunPm2;
-    this.backupDb = o.backupDb || defaultBackupDb;
+    this.backupDb = o.backupDb || platformSnapshots.copyDatabase;
     this.now = o.now || Date.now;
     this.sleep = o.sleep || defaultSleep;
     this.isPidAlive = o.isPidAlive || UpdateManager.isPidAlive;
@@ -399,38 +377,23 @@ class SelfUpdater {
   // Publish a private, complete snapshot. Automatic releases require a
   // recoverable database before changing any code or staging directory.
   async backupStep() {
-    let staging;
     const exists = fs.existsSync(this.dbPath);
     try {
       if (!exists) throw new Error('数据库文件不存在');
-      const stamp = this.iso(this.now()).replace(/[:.]/g, '-');
-      const destPath = path.join(this.paths.backupsDir, stamp + '.sqlite');
-      fs.mkdirSync(this.paths.backupsDir, { recursive: true, mode: 0o700 });
-      staging = fs.mkdtempSync(path.join(this.paths.backupsDir, '.snapshot-'));
-      const snapshot = path.join(staging, 'database.sqlite');
-      await this.backupDb(this.dbPath, snapshot);
-      if (!fs.statSync(snapshot).size) throw new Error('快照为空');
-      fs.chmodSync(snapshot, 0o600);
-      const snapshots = require('./snapshots');
-      await snapshots.verifyDatabase(snapshot);
-      fs.renameSync(snapshot, destPath);
-      const { snapshotKeep, snapshotMirror } = config.deployment;
-      if (snapshotMirror) await snapshots.mirror(destPath, snapshotMirror);
-      try {
-        await snapshots.prune(this.paths.backupsDir, snapshotKeep, path.basename(destPath));
-      } catch (error) {
-        const warning = '旧快照清理失败：' + errorMessage(error);
+      const result = await platformSnapshots.create(this.paths.backupsDir, this.dbPath, {
+        now: this.now(), copy: this.backupDb
+      });
+      if (result.rotationFailed) {
+        const warning = '旧快照清理失败，请检查目录权限';
         this.save({ warning });
         this.log(warning);
       }
-      this.log('数据库已备份到 ' + destPath);
+      this.log('数据库已备份到 ' + result.file);
     } catch (err) {
       const warning = '数据库备份失败：' + errorMessage(err);
       if (this.automatic) throw new Error(warning);
       if (exists) this.save({ warning });
       this.log(warning + '，继续手动更新');
-    } finally {
-      if (staging) fs.rmSync(staging, { recursive: true, force: true });
     }
 
     fs.rmSync(this.nextDir, { recursive: true, force: true });

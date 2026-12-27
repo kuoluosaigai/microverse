@@ -11,6 +11,8 @@ const ProxyManager = require('./services/proxy-manager');
 const DeployJobs = require('./services/deploy-jobs');
 
 const operations = require('./services/operations');
+const snapshots = require('./services/platform-snapshots');
+const notifications = require('./services/notifications');
 const app = createApp();
 // Keep the boot revision immutable. Another worker can see a newer on-disk
 // HEAD during an upgrade while it is still serving the previous code.
@@ -52,6 +54,8 @@ const server = app.listen(config.server.port, config.server.host, () => {
     app.locals.bootReady = true;
     if (instanceId === undefined || instanceId === '0') {
       scheduledBackups.start();
+      snapshots.start();
+      notifications.start();
       operations.start();
     }
     // A worker that died mid-deploy (crash, platform self-reload) leaves its
@@ -89,6 +93,8 @@ function shutdown() {
   app.locals.bootReady = false;
   metricsSampler.stop();
   scheduledBackups.stop();
+  snapshots.stop();
+  notifications.stop();
   operations.stop();
   updateScheduler.stop();
   console.log('\nShutdown signal received: closing HTTP server');

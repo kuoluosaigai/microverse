@@ -87,7 +87,13 @@ paths:
       tags: [System]
       operationId: getSystemIssues
       summary: Read outstanding release, backup and storage issues
-      description: Returns items with code, action, optional appId/name or volume, disks with freeMb and thresholdMb, local snapshot count and keep limit, and checkedAt in epoch milliseconds.
+      description: |
+        Returns items with code, action, optional appId/name or volume, disks with freeMb and thresholdMb, and checkedAt in epoch milliseconds.
+        releases lists blue/green apps by color, phase, confirmed/previous/candidate SHA, started, deadline, finished,
+        connection counts, sampled peakCpu and peakMemory, and gateway counters including maxLookupMs and maxConnectMs when available.
+        snapshots includes count, keep, hours, savedAt, mirroredAt, verifiedAt and optional bundleAt.
+        deliveries contains up to ten sanitized events with app or volume, state, attempts, updated and due timestamps.
+        All timestamps above use epoch milliseconds. Optional fields may be omitted when no measurement exists.
       security: [{ sessionAuth: [] }]
       responses:
         '200': { description: Operational summary, content: { application/json: { schema: { type: object } } } }
@@ -786,6 +792,7 @@ paths:
       tags: [Applications]
       operationId: getDeploymentHistory
       summary: List the most recent 30 launches and Git syncs with status and revision
+      description: Entries may include durationMs, peakCpu (percent), peakMemory (bytes) and backupAt (epoch ms of the latest retained scheduled ZIP for the revision).
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer } }
       responses:
@@ -799,7 +806,7 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer } }
       responses:
-        '200': { description: "enabled, intervalHours, keep and optional outcome, attemptedAt, lastSuccess (epoch ms), bytes" }
+        '200': { description: "enabled, intervalHours, keep and optional outcome, attemptedAt, lastSuccess (epoch ms), bytes, revision" }
         '404': { description: App not found }
   /apps/{id}/backup-size:
     get:
@@ -812,6 +819,7 @@ paths:
       responses:
         '200': { description: "Compressed and extracted byte counts with restoreLimit, extractLimit and fits" }
         '404': { description: App not found }
+        '409': { description: Deployment or activation pending }
   /apps/{id}/backup:
     get:
       tags: [Applications]
@@ -834,6 +842,7 @@ paths:
               schema: { type: string, format: binary }
         '404':
           description: App not found
+        '409': { description: Deployment or activation pending }
   /apps/restore:
     post:
       tags: [Applications]

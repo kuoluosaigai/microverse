@@ -257,7 +257,7 @@ class NpmLifecycle {
    */
   static async npmExec(args, options = {}) {
     const { logFile, ...execOptions } = options;
-    execOptions.env = appEnv();
+    execOptions.env = appEnv('build');
     const npmCli = ProcessManager.getNpmCliPath();
 
     let fd = null;
@@ -304,7 +304,7 @@ class NpmLifecycle {
     const fullArgs = npmCli !== 'npm' ? [npmCli, ...args] : args;
     return new Promise((resolve, reject) => {
       let timedOut = false;
-      const child = spawn(command, fullArgs, { cwd, env: appEnv(), stdio: ['ignore', fd, fd] });
+      const child = spawn(command, fullArgs, { cwd, env: appEnv('build'), stdio: ['ignore', fd, fd] });
       const timer = timeout
         ? setTimeout(() => {
             timedOut = true;

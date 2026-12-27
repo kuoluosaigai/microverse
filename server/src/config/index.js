@@ -54,6 +54,12 @@ const config = {
   // Application deployment configuration
   deployment: {
     // Release drain and platform snapshot policies
+    observeMs: intFromEnv('BLUE_GREEN_OBSERVE_MS', 30000),
+    failureThreshold: intFromEnv('BLUE_GREEN_FAILURES', 3),
+    snapshotHours: intFromEnv('SNAPSHOT_INTERVAL_HOURS', 24),
+    recoveryBundle: process.env.SNAPSHOT_RECOVERY_BUNDLE || '',
+    snapshotMirrorId: process.env.SNAPSHOT_MIRROR_ID || '',
+    requireSeparateVolume: updateFlag('SNAPSHOT_REQUIRE_SEPARATE_VOLUME', false),
     drainMs: intFromEnv('BLUE_GREEN_DRAIN_MS', 15000),
     snapshotMirror: process.env.SNAPSHOT_MIRROR_DIR || '',
     snapshotKeep: intFromEnv('SNAPSHOT_KEEP', 7),

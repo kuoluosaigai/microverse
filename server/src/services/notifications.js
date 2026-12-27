@@ -1,0 +1,108 @@
+// An independent journal works in the detached updater too, without opening
+// or migrating the live platform database. Persist only allow-listed fields.
+const sqlite = require('sqlite3');
+const fs = require('node:fs/promises');
+const { randomUUID, createHash } = require('node:crypto');
+const config = require('../config');
+
+const delays = [15000, 60000, 300000, 900000];
+const journal = () => config.database.path + '.notifications.sqlite';
+const destination = () => createHash('sha256').update(config.automation.notifyUrl).digest('hex');
+
+async function withQueue(work) {
+  const file = journal();
+  const fd = await fs.open(file, 'a', 0o600);
+  await fd.close();
+  const db = await new Promise((resolve, reject) => {
+    const handle = new sqlite.Database(file, err => err ? reject(err) : resolve(handle));
+  });
+  db.configure('busyTimeout', 5000);
+  const query = (sql, params = []) => new Promise((resolve, reject) =>
+    db.all(sql, params, (err, rows) => err ? reject(err) : resolve(rows)));
+  try {
+    await query(`CREATE TABLE IF NOT EXISTS delivery(
+      id TEXT PRIMARY KEY, destination TEXT NOT NULL, payload TEXT NOT NULL,
+      state TEXT NOT NULL, attempts INTEGER DEFAULT 0, created INTEGER, updated INTEGER, due INTEGER)`);
+    return await work(query);
+  } finally { await new Promise(resolve => db.close(resolve)); }
+}
+async function deliver(payload, id, request = fetch) {
+  try {
+    const res = await request(config.automation.notifyUrl, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': id },
+      body: JSON.stringify(payload)
+    });
+    await res.body?.cancel();
+    if (res.ok) return true;
+  } catch { /* Never log credentials or response bodies. */ }
+  console.warn('[notify] Delivery failed', id);
+  return false;
+}
+
+async function attempt(query, id, now, request) {
+  // A crashed process loses its lease after one minute. The receiver can
+  // deduplicate ambiguous timeouts using the same Idempotency-Key.
+  const [row] = await query(`UPDATE delivery SET due=?, attempts=attempts+1, updated=?
+    WHERE id=? AND destination=? AND state='pending' AND due<=? RETURNING payload,attempts`,
+  [now + 60000, now, id, destination(), now]);
+  if (!row) return;
+  const success = await deliver(JSON.parse(row.payload), id, request);
+  const delay = delays[row.attempts - 1];
+  const state = success ? 'delivered' : delay ? 'pending' : 'failed';
+  await query("UPDATE delivery SET state=?,due=? WHERE id=? AND state='pending' AND attempts=?",
+    [state, state === 'pending' ? now + delay : null, id, row.attempts]);
+  return state;
+}
+
+async function enqueue(payload, now = Date.now(), request = fetch) {
+  if (!config.automation.notifyUrl) return 'disabled';
+  const id = randomUUID();
+  try {
+    return await withQueue(async query => {
+      // A recovery supersedes any queued low-space alert for that volume.
+      if (payload.volume) {
+        await query(`UPDATE delivery SET state='superseded',due=NULL WHERE destination=?
+          AND state='pending' AND json_extract(payload,'$.volume')=?`, [destination(), payload.volume]);
+      }
+      await query(`INSERT INTO delivery(id,destination,payload,state,created,updated,due)
+        VALUES (?,?,?,'pending',?,?,?)`, [id, destination(), JSON.stringify(payload), now, now, now]);
+      await query(`DELETE FROM delivery WHERE id IN (SELECT id FROM delivery
+        WHERE state!='pending' ORDER BY created DESC LIMIT -1 OFFSET 50)`);
+      return attempt(query, id, now, request);
+    });
+  } catch {
+    // Disk pressure can itself be the reason for the alert.
+    console.warn('[notify] Queue unavailable. Attempting direct delivery.');
+    return await deliver(payload, id, request) ? 'delivered' : 'failed';
+  }
+}
+
+async function retry(now = Date.now(), request = fetch) {
+  if (!config.automation.notifyUrl) return;
+  await withQueue(async query => {
+    await query("UPDATE delivery SET state='superseded',due=NULL WHERE state='pending' AND destination<>?", [destination()]);
+    // A crash on the final send must not grant a sixth attempt.
+    await query("UPDATE delivery SET state='failed',due=NULL WHERE state='pending' AND due<=? AND attempts>=?",
+      [now, delays.length + 1]);
+    const rows = await query("SELECT id FROM delivery WHERE state='pending' AND due<=? ORDER BY due LIMIT 10", [now]);
+    for (const row of rows) await attempt(query, row.id, now, request);
+  });
+}
+async function history() {
+  if (!config.automation.notifyUrl) return [];
+  return withQueue(query => query(`SELECT json_extract(payload,'$.event') AS event,
+    json_extract(payload,'$.app') AS app, json_extract(payload,'$.volume') AS volume,
+    state, attempts, updated, due FROM delivery WHERE destination=? ORDER BY created DESC,rowid DESC LIMIT 10`,
+  [destination()]));
+}
+let timer;
+function start() {
+  if (!config.automation.notifyUrl || timer) return;
+  const tick = () => retry().catch(() => console.warn('[notify] Cannot process notifications'));
+  timer = setInterval(tick, 15000);
+  timer.unref();
+  tick();
+}
+function stop() { clearInterval(timer); timer = null; }
+module.exports = { deliver, enqueue, retry, history, start, stop };

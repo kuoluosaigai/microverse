@@ -80,6 +80,9 @@ class MetricsSampler {
         gateway.cpu += sample.cpu;
       }
       const names = await queries.insertMetrics(samples);
+      if (samples.some(s => /\.(blue|green)$/.test(s.name))) {
+        await require('./release-progress').peaks(samples).catch(err => console.warn('Release metrics:', err.message));
+      }
       const online = all.filter(p => p.status === 'online').map(p => p.name);
       await queries.observeProcesses(ts, online);
       // A slow endpoint must not stall resource sampling.

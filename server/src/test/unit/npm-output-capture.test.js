@@ -16,18 +16,15 @@ before(async () => { await dbReady; });
  * something other than the bare 'npm' fallback, so overriding getNpmCliPath
  * with a fixture path turns the child into a REAL `node` process we control
  * — the only way to verify fd-inherited streaming through an actual spawn
- * without running an actual npm install. Behaviour is driven by env vars
- * (install() owns the argument array), which spawn/execFile inherit by
- * default:
- *   FAKE_NPM_EXIT   — exit code (default 0)
- *   FAKE_NPM_FILLER — extra stderr bytes before the markers (pins the 500-char tail)
+ * without running an actual npm install. The fixture reads its behavior from
+ * the working directory so it never relies on ambient host variables.
  */
 const FAKE_NPM_SOURCE = `
-const filler = Number(process.env.FAKE_NPM_FILLER || 0);
+const { filler = 0, exit = 0 } = JSON.parse(require('node:fs').readFileSync('behavior.json', 'utf8'));
 if (filler > 0) console.error('e'.repeat(filler));
 console.log('npm-stdout-marker');
 console.error('npm-stderr-marker');
-process.exit(Number(process.env.FAKE_NPM_EXIT || '0'));
+process.exit(exit);
 `;
 
 const workRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-output-'));
@@ -40,7 +37,12 @@ process.on('exit', () => {
 function tmpAppDir(name) {
   const dir = path.join(workRoot, name);
   fs.mkdirSync(dir, { recursive: true });
+  configureFake(dir);
   return dir;
+}
+
+function configureFake(dir, exit = 0, filler = 0) {
+  fs.writeFileSync(path.join(dir, 'behavior.json'), JSON.stringify({ exit, filler }));
 }
 
 /** Route npmExec through the fake CLI instead of the real npm. */
@@ -68,8 +70,7 @@ test('install with logFile streams npm stdout and stderr into the file', async (
 test('install without logFile keeps returning stderr in the thrown message', async () => {
   const dir = tmpAppDir('buffered-fail');
   useFakeNpm();
-  process.env.FAKE_NPM_EXIT = '1';
-  process.env.FAKE_NPM_FILLER = '1000';
+  configureFake(dir, 1, 1000);
   try {
     await assert.rejects(() => NpmLifecycle.install(dir), (err) => {
       // The contract routes/apps.js and routes/git.js string-match on, and
@@ -83,8 +84,6 @@ test('install without logFile keeps returning stderr in the thrown message', asy
       return true;
     });
   } finally {
-    delete process.env.FAKE_NPM_EXIT;
-    delete process.env.FAKE_NPM_FILLER;
     mock.reset();
   }
 });
@@ -94,7 +93,7 @@ test('a failing install still writes its output to the log file', async () => {
   const logFile = path.join(dir, 'deploy.log');
   fs.writeFileSync(logFile, '');
   useFakeNpm();
-  process.env.FAKE_NPM_EXIT = '1';
+  configureFake(dir, 1);
   try {
     await assert.rejects(() => NpmLifecycle.install(dir, { logFile }), (err) => {
       assert.match(err.message, /^npm install failed: /);
@@ -110,7 +109,6 @@ test('a failing install still writes its output to the log file', async () => {
     assert.match(content, /npm-stdout-marker/);
     assert.match(content, /npm-stderr-marker/);
   } finally {
-    delete process.env.FAKE_NPM_EXIT;
     mock.reset();
   }
 });
@@ -150,14 +148,13 @@ test('an unopenable log file degrades to no logging, not a failed install', asyn
     assert.ok(!fs.existsSync(path.dirname(badLogFile)), 'degraded run must not create log dirs');
 
     // Failure case: the old buffered contract still reports the real npm error.
-    process.env.FAKE_NPM_EXIT = '1';
+    configureFake(dir, 1);
     await assert.rejects(() => NpmLifecycle.install(dir, { logFile: badLogFile }), (err) => {
       assert.match(err.message, /^npm install failed: /);
       assert.match(err.message, /npm-stderr-marker/, 'degraded run must fall back to the buffered stderr tail');
       return true;
     });
   } finally {
-    delete process.env.FAKE_NPM_EXIT;
     mock.reset();
   }
 });

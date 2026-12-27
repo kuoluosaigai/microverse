@@ -45,7 +45,7 @@ async function prune(dir, keep, current) {
   }
 }
 
-async function mirror(file, destination) {
+async function mirrorTarget(file, destination, options = {}) {
   // Refuse to silently create a local directory for an unmounted volume.
   const dir = await fs.realpath(destination);
   const { isPathSafe, getAppsDir } = require('../utils/path-helper');
@@ -56,15 +56,33 @@ async function mirror(file, destination) {
   if (isPathSafe(dir, apps) || dir === await fs.realpath(path.dirname(file))) {
     throw new Error('Use a private mirror outside application and local snapshot storage');
   }
+  const volume = await fs.stat(dir);
+  const sameDevice = volume.dev === (await fs.stat(path.dirname(file))).dev;
+  if (options.requireSeparateVolume && sameDevice) throw new Error('Expected a separate snapshot volume');
+  if (options.snapshotMirrorId) {
+    const marker = path.join(dir, '.microverse-volume');
+    const info = await fs.lstat(marker);
+    if (!info.isFile() || info.size > 256 || (await fs.readFile(marker, 'utf8')).trim() !== options.snapshotMirrorId) {
+      throw new Error('Snapshot volume identity mismatch');
+    }
+  }
+  return { dir, sameDevice, device: volume.dev };
+}
+
+async function mirror(file, destination, options) {
+  const { dir, device, sameDevice } = await mirrorTarget(file, destination, options);
   const temp = path.join(dir, '.' + randomUUID() + '.part');
   try {
     await fs.copyFile(file, temp, fs.constants.COPYFILE_EXCL);
     await fs.chmod(temp, 0o600);
     await verifyDatabase(temp);
+    const checked = await mirrorTarget(file, destination, options);
+    if (checked.dir !== dir || checked.device !== device) throw new Error('Snapshot volume changed');
     await fs.rename(temp, path.join(dir, path.basename(file)));
+    return { sameDevice };
   } finally {
     await fs.rm(temp, { force: true });
   }
 }
 
-module.exports = { withDatabase, verifyDatabase, listSnapshots, prune, mirror };
+module.exports = { withDatabase, verifyDatabase, listSnapshots, prune, mirror, mirrorTarget };

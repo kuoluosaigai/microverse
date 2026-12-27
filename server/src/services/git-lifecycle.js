@@ -63,7 +63,7 @@ class GitLifecycle {
         cwd,
         timeout: timeoutMs || config.git.timeoutMs,
         maxBuffer: 4 * 1024 * 1024,
-        env: { ...appEnv(), GIT_TERMINAL_PROMPT: '0' }
+        env: { ...appEnv('git'), GIT_TERMINAL_PROMPT: '0' }
       });
     } catch (err) {
       const detail = err.stderr || err.message || String(err);
@@ -414,10 +414,9 @@ class GitLifecycle {
    * @returns {Promise<{ status: 'busy'|'up-to-date'|'success'|'failed', deployedCommit: string|null, error: string|null }>}
    */
   static async sync(app, { rollbackCommit = null, expectedSha = null, reason = 'manual', logFile = null, onStep = null } = {}) {
-    void reason; // reserved for callers/logging; outcome is recorded in the DB row
     // null (NOT {}): with no job context the ensureBuilt call sites below
     // must receive exactly the arguments they received before Task 9.
-    const ctx = logFile || onStep ? { logFile, onStep } : null;
+    const ctx = app.blue_green ? { logFile, onStep, reason } : logFile || onStep ? { logFile, onStep } : null;
     const source = await db().queries.getAppGitSource(app.id);
     if (!source) {
       return { status: 'failed', deployedCommit: null, error: 'Not a Git-sourced app' };

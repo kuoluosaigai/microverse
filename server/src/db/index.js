@@ -103,6 +103,7 @@ async function initDatabase() {
 // Idempotent: safe on fresh DBs (column already in schema) and existing DBs.
 async function applyMigrations() {
   for (const [table, column, type = 'TEXT'] of [
+    ['scheduled_backup_status', 'revision'],
     ['apps', 'blue_green', 'INTEGER NOT NULL DEFAULT 0'],
     ['app_git_source', 'promote_path'],
     ['apps', 'auto_rollback', 'INTEGER NOT NULL DEFAULT 0'],
@@ -140,8 +141,8 @@ async function applyMigrations() {
         CASE WHEN NEW.last_status = 'success' THEN NEW.deployed_commit ELSE OLD.pending_restart END,
         substr(NEW.last_error, 1, 2000));
     END`);
-  // The served checkout and the confirmed SHA change in one SQLite statement.
-  // No await gap in which a gateway could route to a half-committed release.
+  // A preview updates the served checkout and pending SHA atomically.
+  // Only a successful observation confirms the deployed SHA.
   await dbExec(`CREATE TRIGGER IF NOT EXISTS promote_checkout AFTER UPDATE OF promote_path ON app_git_source
     WHEN NEW.promote_path IS NOT NULL
     BEGIN
@@ -228,7 +229,15 @@ const queries = {
        AND port = ? AND health_path = ? AND health_codes = ?`,
     [Date.now(), Number(ok), String(detail), app.id, app.port, app.health_path, app.health_codes]),
   getDeploymentHistory: id => dbAll(
-    'SELECT * FROM deployment_history WHERE app_id = ? ORDER BY id DESC LIMIT 30', [id]),
+    `SELECT h.*, d.duration_ms AS durationMs, d.peak_cpu AS peakCpu, d.peak_memory AS peakMemory,
+      (SELECT MAX(b.saved_at) FROM archive_revisions b WHERE b.app_id=h.app_id AND b.revision=h.revision) AS backupAt
+      FROM deployment_history h LEFT JOIN deployment_stats d ON h.id=d.history_id
+      WHERE h.app_id=? ORDER BY h.id DESC LIMIT 30`, [id]),
+  saveArchiveRevision: (id, at, revision) => dbRun(
+    'INSERT OR REPLACE INTO archive_revisions(app_id,saved_at,revision) VALUES(?,?,?)', [id, at, revision]),
+  reconcileArchives: (id, times) => dbRun(
+    'DELETE FROM archive_revisions WHERE app_id=? AND saved_at NOT IN (SELECT value FROM json_each(?))',
+    [id, JSON.stringify(times)]),
 
   getAllApps: () => dbAll('SELECT * FROM apps ORDER BY created_at DESC'),
 
@@ -419,19 +428,22 @@ const queries = {
 
   // The latest history ID also changes when an entire deploy starts and
   // finishes between two observations of the application.
+  listBackupIds: () => dbAll('SELECT id FROM apps ORDER BY id'),
   getBackupGuard: id => dbGet(
-    `SELECT (SELECT MAX(id) FROM deployment_history WHERE app_id=a.id) AS generation,
+    `SELECT a.*, g.deployed_commit AS revision, g.pending_restart,
+      (SELECT MAX(id) FROM deployment_history WHERE app_id=a.id) AS generation,
       (EXISTS(SELECT 1 FROM app_deploy_job WHERE app_id=a.id AND status='running')
        OR EXISTS(SELECT 1 FROM app_git_source WHERE app_id=a.id AND last_status='updating')) AS busy
-      FROM apps a WHERE a.id=?`, [id]),
+      FROM apps a LEFT JOIN app_git_source g ON g.app_id=a.id WHERE a.id=?`, [id]),
   getBackupStatus: id => dbGet(
-    'SELECT attempted_at AS attemptedAt, outcome, saved_at AS lastSuccess, bytes FROM scheduled_backup_status WHERE app_id=?', [id]),
-  recordBackup: (id, time, outcome, bytes = null) => dbRun(
-    `INSERT INTO scheduled_backup_status(app_id,attempted_at,outcome,saved_at,bytes)
-     SELECT id,?,?,?,? FROM apps WHERE id=?
+    'SELECT attempted_at AS attemptedAt, outcome, saved_at AS lastSuccess, bytes, revision FROM scheduled_backup_status WHERE app_id=?', [id]),
+  recordBackup: (id, time, outcome, bytes = null, revision = null) => dbRun(
+    `INSERT INTO scheduled_backup_status(app_id,attempted_at,outcome,saved_at,bytes,revision)
+     SELECT id,?,?,?,?,? FROM apps WHERE id=?
      ON CONFLICT(app_id) DO UPDATE SET attempted_at=excluded.attempted_at, outcome=excluded.outcome,
+       revision=CASE WHEN excluded.saved_at IS NULL THEN revision ELSE excluded.revision END,
        saved_at=COALESCE(excluded.saved_at,saved_at), bytes=COALESCE(excluded.bytes,bytes)
-     WHERE excluded.attempted_at >= attempted_at`, [time, outcome, bytes === null ? null : time, bytes, id]),
+     WHERE excluded.attempted_at >= attempted_at`, [time, outcome, bytes === null ? null : time, bytes, revision, id]),
 
   getUpdateDiagnostics: id => dbGet('SELECT * FROM app_update_status WHERE app_id = ?', [id]),
   noteWebhook: (id, result, verified = false) => dbRun(

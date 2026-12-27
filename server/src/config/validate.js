@@ -44,10 +44,17 @@ function validateConfig(config) {
     const n = config.deployment[key];
     if (n !== undefined && (!Number.isSafeInteger(n) || n < 1)) throw new Error(key + ' must be a positive integer');
   }
-  const { drainMs, snapshotKeep, diskWarnMb, snapshotMirror } = config.deployment;
+  const { drainMs, snapshotKeep, diskWarnMb, snapshotMirror, snapshotHours,
+    snapshotMirrorId, requireSeparateVolume, observeMs, failureThreshold } = config.deployment;
+  if ((snapshotMirrorId || requireSeparateVolume) && !snapshotMirror) throw new Error('SNAPSHOT_MIRROR_DIR required for volume checks');
+  if (snapshotMirrorId && !/^[a-zA-Z0-9_.-]{1,80}$/.test(snapshotMirrorId)) throw new Error('Invalid SNAPSHOT_MIRROR_ID');
+  if (config.deployment.recoveryBundle && !path.isAbsolute(config.deployment.recoveryBundle)) {
+    throw new Error('SNAPSHOT_RECOVERY_BUNDLE must be absolute');
+  }
   if (snapshotMirror && !path.isAbsolute(snapshotMirror)) throw new Error('SNAPSHOT_MIRROR_DIR must be absolute');
   for (const [key, value, min, max] of [['BLUE_GREEN_DRAIN_MS', drainMs, 0, 300000],
-    ['SNAPSHOT_KEEP', snapshotKeep, 1, 10000], ['DISK_WARN_MB', diskWarnMb, 1, 100000000]]) {
+    ['BLUE_GREEN_OBSERVE_MS', observeMs, 1000, 300000], ['BLUE_GREEN_FAILURES', failureThreshold, 2, 10],
+    ['SNAPSHOT_INTERVAL_HOURS', snapshotHours, 1, 720], ['SNAPSHOT_KEEP', snapshotKeep, 1, 10000], ['DISK_WARN_MB', diskWarnMb, 1, 100000000]]) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value < min || value > max)) {
       throw new Error(key + ' must be between ' + min + ' and ' + max);
     }

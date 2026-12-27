@@ -201,3 +201,31 @@ test('stopped Git apps can opt into blue/green with HTTP readiness', async t => 
     path: '/readyz', codes: '200', autoRollback: false, blueGreen: true,
   })
 })
+
+test('live releases show the serving SHA, retry status and matching backup in history', async t => {
+  const now = Date.now()
+  const page = await openDashboard(t, {
+    loggedIn: true, apps: [{ id: 1, name: 'demo', status: 'running', deploy_type: 'npm' }],
+    issues: {
+      items: [], disks: [], checkedAt: now,
+      snapshots: { count: 3, keep: 7, hours: 24, savedAt: now, verifiedAt: now },
+      releases: [{ id: 1, name: 'demo', color: 'green', phase: 'observing', confirmed: 'a'.repeat(40),
+        previous: 'a'.repeat(40), candidate: 'b'.repeat(40), status: 'running', started: now - 5000,
+        deadline: now + 25000, peakCpu: 17.5, peakMemory: 1048576, connections: 4, remaining: 2 }],
+      deliveries: [{ event: 'update_failed', app: 'demo', state: 'pending', attempts: 1, updated: now, due: now + 15000 }],
+    },
+  })
+  await page.route('**/api/apps/1/history', route => route.fulfill({ json: { success: true, data: [
+    { id: 1, kind: 'git', finished_at: '2026-01-01 12:00:00', status: 'succeeded',
+      revision: 'a'.repeat(40), durationMs: 12000, backupAt: now },
+  ] } }))
+  const release = page.locator('.release-overview')
+  assert.match(await release.innerText(), /接流观察中/)
+  assert.match(await release.locator('.slot-green').innerText(), /bbbbbbbb/)
+  assert.match(await release.locator('.release-numbers').innerText(), /17.5%/)
+  await page.getByRole('button', { name: /待处理事项 · 0/ }).click()
+  assert.match(await page.locator('.delivery-log').innerText(), /待重试/)
+  await page.getByText('最近恢复验证', { exact: false }).waitFor()
+  await release.locator('.release-head button').click()
+  await page.getByText('microverse-' + now + '.zip').waitFor()
+})

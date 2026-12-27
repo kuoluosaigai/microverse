@@ -35,6 +35,14 @@ test('portable restore verifies the bundle and maps app data to a fresh, stopped
   const options = { ...config, deployment: { ...config.deployment, runtimeDir } };
   assert.equal(await exportBundle(dir, options), 1);
   assert.equal(await verifyBundle(dir), 1);
+  const snapshots = require('../../services/platform-snapshots');
+  const store = path.join(root, 'snapshots');
+  const check = time => snapshots.run(store, config.database.path, time, {
+    snapshotHours: 24, snapshotKeep: 1, recoveryBundle: dir
+  });
+  await check(Date.UTC(2026, 0, 1));
+  const status = () => require('../../utils/atomic-json').read(snapshots.statusFile(store));
+  assert.equal((await status()).bundleAt, Date.UTC(2026, 0, 1));
   assert.equal(await restore(dir, output), 1);
   const target = path.join(output, 'apps', app.name);
   assert.equal(await fs.readFile(path.join(target, 'index.js'), 'utf8'), 'test data');
@@ -74,6 +82,9 @@ test('portable restore verifies the bundle and maps app data to a fresh, stopped
   assert.deepEqual(await fs.readdir(path.join(root, 'db-only', 'apps', app.name)), []);
   await fs.writeFile(path.join(dir, 'apps', app.name, 'index.js'), 'edit data');
   await assert.rejects(restore(dir, path.join(root, 'bad')), /integrity/);
+  await assert.rejects(check(Date.UTC(2026, 1, 1)), /integrity/);
+  assert.equal((await status()).restoreFailed, true);
+  assert.equal((await status()).bundleAt, Date.UTC(2026, 0, 1));
   await assert.rejects(fs.stat(path.join(root, 'bad')), /ENOENT/);
 });
 
@@ -116,4 +127,45 @@ test('an unattended upgrade keeps all prior snapshots if the mirror is unavailab
   await updater.backupStep();
   assert.equal((await listSnapshots(updater.paths.backupsDir)).length, 1);
   assert.deepEqual(await listSnapshots(updater.paths.backupsDir), await listSnapshots(config.deployment.snapshotMirror));
+});
+
+test('independent platform snapshots rotate daily, verify the expected mirror and restore monthly', async t => {
+  const service = require('../../services/platform-snapshots');
+  const { read } = require('../../utils/atomic-json');
+  const dir = await temp(t);
+  const store = path.join(dir, 'snapshots');
+  const mirrorRoot = path.join(dir, 'remote');
+  await fs.mkdir(mirrorRoot);
+  const marker = path.join(mirrorRoot, '.microverse-volume');
+  await fs.writeFile(marker, 'backup01\n');
+  const options = { snapshotHours: 24, snapshotKeep: 1, snapshotMirror: mirrorRoot, snapshotMirrorId: 'backup01' };
+  const at = Date.UTC(2026, 0, 30);
+  const tick = delta => service.run(store, config.database.path, at + delta, options);
+  const info = () => read(service.statusFile(store));
+  const app = await Apps.createApp('drill', 'npm');
+  await queries.claimDeployJob({ appId: app.id, kind: 'start', pid: process.pid, staleMs: 10000 });
+  await queries.finishDeployJob(app.id, { pid: process.pid, status: 'succeeded' });
+  await tick(0);
+  assert.equal((await info()).verifiedAt, at);
+  await tick(3600000);
+  assert.equal((await info()).savedAt, at);
+  await tick(86400000);
+  assert.equal((await info()).verifiedAt, at);
+  assert.equal((await info()).mirroredAt, at + 86400000);
+  assert.equal((await listSnapshots(store)).length, 1);
+  assert.equal((await listSnapshots(mirrorRoot)).length, 2);
+  await fs.writeFile(marker, 'incorrect');
+  await assert.rejects(tick(2 * 86400000), /identity/);
+  assert.equal((await info()).outcome, 'failed');
+  assert.equal((await listSnapshots(store)).length, 2);
+  await fs.writeFile(marker, 'backup01');
+  options.requireSeparateVolume = true;
+  await assert.rejects(tick(2 * 86400000 + 1), /separate/);
+  assert.equal((await listSnapshots(store)).length, 2);
+  options.requireSeparateVolume = false;
+  await tick(2 * 86400000 + 2);
+  assert.equal((await info()).verifiedAt, at + 2 * 86400000 + 2);
+  assert.equal((await info()).restoreFailed, false);
+  assert.equal((await listSnapshots(store)).length, 1);
+  assert.deepEqual(await fs.readdir(store), await listSnapshots(store));
 });

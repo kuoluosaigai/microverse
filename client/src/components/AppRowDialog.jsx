@@ -3,6 +3,7 @@ import { Modal, Spin, Input, Checkbox, message } from 'antd'
 import { FolderFilled, FileOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import { getAppFiles, backupAppUrl, setAppHealth, measureBackup, getBackupStatus, getDeploymentHistory } from '../api/apps'
+import { ReleaseNumbers } from './ReleaseStatus'
 import EnvModal from './EnvModal'
 import GitModal from './GitModal'
 import DeployLogDrawer from './DeployLogDrawer'
@@ -70,6 +71,7 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
                 {' · '}{item.kind === 'git' ? 'Git' : t('common.start')}
                 {item.revision && <code title={item.revision}> {item.revision.slice(0, 8)}</code>}
                 {' · '}{t(item.status === 'succeeded' ? 'common.success' : 'common.error')}
+                <ReleaseNumbers item={item} />
                 {item.message && <div>{item.message}</div>}
               </li>
             ))}
@@ -198,6 +200,7 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
               {schedule.attemptedAt && ' · ' + new Date(schedule.attemptedAt).toLocaleString()}
             </div>
           )}
+          {schedule.revision && <div>{t('release.archive')} · <code>{schedule.revision.slice(0, 8)}</code></div>}
           {schedule.lastSuccess && <div>{t('scheduled.last', {
             when: new Date(schedule.lastSuccess).toLocaleString(), size: schedule.bytes.toLocaleString()
           })}</div>}

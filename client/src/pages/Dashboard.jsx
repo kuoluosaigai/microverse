@@ -195,7 +195,7 @@ function Dashboard() {
         </div>
       )}
       {lastUpdated && <div className="lead">{lead}{suffix}</div>}
-      {lastUpdated && <IssueCenter openDialog={dialog} onDialog={setDialog} />}
+      {lastUpdated && <IssueCenter deploying={apps.some(a => a.deploy?.live)} openDialog={dialog} onDialog={setDialog} />}
       {apps.length > 0 && (
         <div className="list-tools">
           <input type="search" aria-label={t('dashboard.search')} placeholder={t('dashboard.search')}
