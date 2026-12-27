@@ -117,7 +117,20 @@ function Dashboard() {
       return
     }
     try {
-      const restored = await restoreApp(file)
+      const info = await restoreApp(file, { preview: true })
+      const proceed = await new Promise(resolve => Modal.confirm({
+        title: t('scheduled.preview') + ' · ' + info.name,
+        content: <div style={{ overflowWrap: 'anywhere' }}>
+          <p>{t(info.verified ? 'scheduled.trusted' : 'scheduled.external')}</p>
+          <p>{t('release.archive')} · {info.revision || '—'}</p>
+          {info.savedAt && <p>{new Date(info.savedAt).toLocaleString()}</p>}
+          <code>SHA-256 · {info.sha256}</code>
+        </div>,
+        okText: t('dashboard.restore'), cancelText: t('common.cancel'),
+        onOk: () => resolve(true), onCancel: () => resolve(false)
+      }))
+      if (!proceed) return
+      const restored = await restoreApp(file, { sha256: info.sha256 })
       const tasks = restored.checklist
       Modal.info({
         title: t('messages.restoreDone'),

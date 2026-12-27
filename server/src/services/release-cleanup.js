@@ -100,7 +100,18 @@ async function retry(now = Date.now()) {
 let timer;
 function start() {
   if (timer) return;
-  const tick = () => retry().catch(e => console.warn('[release] Cleanup retry failed', e.message));
+  let busy = false;
+  const tick = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      await require('./deploy-jobs').reconcileOnBoot({
+        periodic: true, onInterrupted: require('./blue-green').recoverInterrupted
+      });
+      await retry();
+    } catch (e) { console.warn('[release] Cleanup retry failed', e.message); }
+    finally { busy = false; }
+  };
   timer = setInterval(tick, 15000);
   timer.unref();
   tick();

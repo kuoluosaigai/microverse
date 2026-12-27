@@ -208,7 +208,7 @@ class GitLifecycle {
     const deployedCommit = source.deployed_commit || null;
     const remoteCommit = await this.remoteHead(source);
     await db().queries.setGitRemoteCommit(app.id, remoteCommit);
-    return { remoteCommit, deployedCommit, upToDate: !!remoteCommit && !source.pending_restart && remoteCommit === deployedCommit };
+    return { remoteCommit, deployedCommit, upToDate: !!remoteCommit && !source.staged_commit && !source.pending_restart && remoteCommit === deployedCommit };
   }
 
   /**
@@ -350,7 +350,9 @@ class GitLifecycle {
     const rejected = app.id && await db().queries.rejectedRevision(app.id);
     if (rejected) {
       const local = this.hasRepo(app.path) && await this.currentHead(app.path);
-      if (local === rejected.revision) throw new Error('Rejected revision requires a manual pull');
+      if (local === rejected.revision && local !== source.staged_commit) {
+        throw new Error('Rejected revision requires a manual pull');
+      }
       if (source.auto_update || !local) {
         expectedSha = await this.remoteHead(source).catch(() => null);
         if (!expectedSha) {
@@ -455,7 +457,7 @@ class GitLifecycle {
       // deployed SHA, but a webhook may have recorded a newer remote_commit
       // meanwhile. Keep coalescing in that window instead of leaving the app
       // one commit behind.
-      if (result.status !== 'success' && result.status !== 'up-to-date') return result;
+      if (result.stagedCommit || (result.status !== 'success' && result.status !== 'up-to-date')) return result;
       const current = await db().queries.getAppGitSource(app.id);
       if (!current || !current.remote_commit || current.remote_commit === result.deployedCommit) {
         return result;
@@ -489,7 +491,7 @@ class GitLifecycle {
   }
 
   static rollbackTarget(source) {
-    const commit = source.pending_restart ? source.deployed_commit : source.previous_commit;
+    const commit = source.pending_restart || source.staged_commit ? source.deployed_commit : source.previous_commit;
     return /^[0-9a-f]{40}$/.test(commit) ? commit : null;
   }
 
@@ -558,7 +560,7 @@ class GitLifecycle {
 
       const head = await this.currentHead(app.path);
       const cleanMatch = head === newSha && await this.isWorktreeClean(app.path, app);
-      if (cleanMatch && !source.pending_restart && newSha === source.deployed_commit) {
+      if (cleanMatch && !target && !source.pending_restart && !source.staged_commit && newSha === source.deployed_commit) {
         await db().queries.finishGitSync(app.id, { status: 'success', deployedCommit: newSha });
         return { status: 'up-to-date', deployedCommit: newSha, error: null };
       }
@@ -570,6 +572,10 @@ class GitLifecycle {
         prevSha = head;
         await this.gitExec(['reset', '--hard', target || ctx?.expectedSha || 'FETCH_HEAD'], { cwd: app.path });
         await this.gitExec(this.cleanArgs(app), { cwd: app.path });
+        if (!wasRunning) {
+          const check = require('./app-manager').validateCheckout(app);
+          if (!check.valid) throw Error(check.message);
+        }
         if (app.deploy_type === 'npm') {
           await npmLifecycle().ensureBuilt(app.id, app.path, target ? { ...ctx, force: true } : ctx || undefined);
         }
@@ -613,6 +619,19 @@ class GitLifecycle {
       return { status: 'failed', deployedCommit: source.deployed_commit, error: message, attemptedCommit };
     }
 
+    // Fetch/build can succeed without an active process. Protect the previous
+    // healthy revision and its local ref until a start actually succeeds.
+    const stage = async () => {
+      await db().queries.finishGitSync(app.id, { status: 'staged', attemptedCommit: newSha, pauseUpdates: !!target });
+      return { status: 'success', stagedCommit: newSha, deployedCommit: source.deployed_commit, error: null };
+    };
+    // An offline retry of a failed activation cannot verify that same checkout.
+    if (!wasRunning && !target && source.pending_restart === newSha) {
+      const message = 'Restart failed: Application is offline. Start it to activate this revision.';
+      return this.activationFailed(app, source, ctx, newSha, false, message);
+    }
+    if (!wasRunning && newSha !== source.deployed_commit) return stage();
+
     // Static sites serve directly from the updated tree without a PM2 restart.
     // Their configured URL must still be ready before we promote the commit.
     if (wasRunning && app.deploy_type !== 'npm' && app.health_path) {
@@ -629,6 +648,7 @@ class GitLifecycle {
     // remains actionable even when PM2 no longer has a running process.
     if (app.deploy_type === 'npm' && (wasRunning || (source.pending_restart && !target))) {
       const running = wasRunning && await this.isProcessRunning(app);
+      if (!running && !source.pending_restart && !target && newSha !== source.deployed_commit) return stage();
       if (running || source.pending_restart || target) {
         await db().queries.setPendingRestart(app.id, newSha);
         try {
@@ -671,7 +691,7 @@ class GitLifecycle {
    * @returns {void}
    */
   static triggerBackgroundSync(appId) {
-    require('./update-scheduler').syncApp(appId, true).catch(error => {
+    require('./update-scheduler').syncApp(appId).catch(error => {
       console.warn('[git] Background update failed for app ' + appId, error.message);
     });
   }

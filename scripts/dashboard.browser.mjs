@@ -33,7 +33,7 @@ async function openDashboard(t, state) {
       '/api/system/version': state.version || { current: { version: '1.0.0' } },
       '/api/system/update/status': { state: { status: 'idle' }, logTail: [] },
       '/api/apps': state.apps || [],
-      '/api/apps/1/deploy': { job: state.apps?.[0].deploy, logTail: ['saved log output'] },
+      '/api/apps/1/deploy': { job: state.apps?.[0]?.deploy, logTail: ['saved log output'] },
     }[path]
     await route.fulfill({ json: { success: true, data } })
   })
@@ -234,8 +234,8 @@ test('live releases show the serving SHA, retry status and matching backup in hi
   const history = page.locator('.release-list')
   assert.match(await history.innerText(), /#42424242/)
   await history.locator('summary').click()
-  assert.match(await history.innerText(), /最大增幅 · 220 MiB/)
-  assert.match(await history.innerText(), /剩余磁盘 750 MiB/)
+  assert.match(await history.innerText(), /最大增幅 · 220\sMiB/)
+  assert.match(await history.innerText(), /剩余磁盘 750\sMiB/)
 })
 
 test('a healthy observation is not a restart prompt or an issue, and timeline is readable on mobile', async t => {
@@ -259,8 +259,63 @@ test('a healthy observation is not a restart prompt or an issue, and timeline is
   assert.doesNotMatch(await row.innerText(), /待启动|更新反向代理/)
   assert.match(await page.locator('.release-capacity').innerText(), /扫描不完整/)
   await page.locator('.release-trace summary').click()
-  assert.match(await page.locator('.release-trace ol').innerText(), /512 MiB/)
+  assert.match(await page.locator('.release-trace ol').innerText(), /512\sMiB/)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await page.locator('.list-tools input[type=checkbox]').check()
   assert.equal(await row.count(), 0)
+})
+
+test('operators can compare staged and live revisions and run an isolated drill', async t => {
+  const now = Date.now()
+  const page = await openDashboard(t, {
+    loggedIn: true,
+    apps: [{ id: 1, name: 'site', status: 'stopped', deploy_type: 'http-server',
+      git: { deployed_commit: 'a'.repeat(40), staged_commit: 'b'.repeat(40), last_status: 'staged' } }],
+    issues: {
+      items: [], disks: [], checkedAt: now, snapshots: { hours: 24, count: 1, keep: 7, localCheckedAt: now },
+      releases: [{ id: 1, name: 'site', status: 'stopped', color: 'blue', confirmed: 'a'.repeat(40),
+        staged: 'b'.repeat(40), archiveRevision: 'c'.repeat(40), archiveAt: now, archiveCheckedAt: now }]
+    }
+  })
+  await page.setViewportSize({ width: 390, height: 850 })
+  await page.route('**/api/system/recovery/drill', route => route.fulfill({ json: { success: true, data: { verifiedAt: now } } }))
+  await page.route('**/api/apps/1/history', route => route.fulfill({ json: { success: true, data: [
+    { id: 9, kind: 'git', status: 'staged', finished_at: '2026-01-01 12:00:00', revision: 'b'.repeat(40), durationMs: 1200 },
+    { id: 8, kind: 'git', status: 'succeeded', finished_at: '2026-01-01 11:00:00', revision: 'a'.repeat(40), durationMs: 7600 },
+  ] } }))
+  assert.match(await page.locator('.app-row').innerText(), /已下载，待启动验证 · bbbbbbbb/)
+  await page.getByRole('button', { name: /待处理事项/ }).click()
+  await page.getByRole('button', { name: '立即演练恢复' }).click()
+  await page.getByText('恢复演练通过').waitFor()
+  await page.getByRole('button', { name: /蓝绿发布/ }).click()
+  assert.match(await page.locator('.release-overview').innerText(), /已核验/)
+  await page.locator('.release-head .text-link').click()
+  await page.locator('.release-list').waitFor()
+  for (const box of await page.locator('.release-list .ant-checkbox-wrapper').all()) await box.click()
+  const table = await page.locator('.release-compare').innerText()
+  assert.match(table, /bbbbbbbb/)
+  assert.match(table, /aaaaaaaa/)
+  assert.match(table, /7\.60/)
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+})
+
+test('ZIP inspection precedes restore and confirmation submits the inspected digest', async t => {
+  const page = await openDashboard(t, { loggedIn: true, apps: [] })
+  const sha256 = 'd'.repeat(64)
+  let restored = 0
+  await page.route('**/api/apps/restore*', route => {
+    if (!route.request().url().includes('preview=true')) restored++
+    return route.fulfill({ json: { success: true, data: {
+      name: 'site', sha256, revision: 'a'.repeat(40), verified: false
+    } } })
+  })
+  await page.locator('input[type=file][accept=".zip"]').setInputFiles({
+    name: 'manual.zip', mimeType: 'application/zip', buffer: Buffer.from('fixture')
+  })
+  await page.getByText(/本机没有匹配的校验记录/).waitFor()
+  assert.equal(restored, 0)
+  const request = page.waitForRequest('**/api/apps/restore')
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click()
+  assert.ok((await request).postDataBuffer().includes(Buffer.from(sha256)))
+  assert.equal(restored, 1)
 })

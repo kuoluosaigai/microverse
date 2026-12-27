@@ -77,7 +77,7 @@ export default function IssueCenter({ onDialog, openDialog, deploying }) {
           {report.snapshots.count !== null && <span>{t('issues.retention', report.snapshots)}</span>}
           <time>{new Date(report.checkedAt).toLocaleTimeString()}</time>
         </div>
-        <ContinuityStatus report={report} />
+        <ContinuityStatus report={report} onRefresh={() => poll.current.refresh()} />
       </>}
       <ReleaseStatus report={report} onDialog={onDialog} />
       {version && <Suspense fallback={<span role="status">{t('common.loading')}</span>}>

@@ -154,9 +154,12 @@ test('startup and missed-push polling read a real branch and deploy only its app
   ci.mock.mockImplementation(async () => 'passed');
   await scheduler.syncApp(app.id);
   assert.deepEqual(ci.mock.calls[2].arguments, [remoteUrl, 'release', second]);
-  assert.equal((await queries.getAppGitSource(app.id)).deployed_commit, second);
+  const staged = await queries.getAppGitSource(app.id);
+  assert.equal(staged.deployed_commit, first);
+  assert.equal(staged.staged_commit, second);
+  assert.equal(Git.rollbackTarget(staged), first);
   assert.equal(fs.readFileSync(path.join(app.path, 'index.html'), 'utf8'), 'second');
-  assert.equal((await queries.getUpdateDiagnostics(app.id)).outcome, 'current');
+  assert.equal((await queries.getUpdateDiagnostics(app.id)).outcome, 'staged');
 });
 
 test('a rejected SHA stays quarantined across re-enabling automation until a manual success', async t => {
@@ -241,4 +244,51 @@ test('a transport failure before checkout does not quarantine the advertised rev
   assert.equal(await queries.rejectedRevision(app.id), undefined);
   assert.equal(notify.mock.calls[0].arguments[0].sha, undefined);
   assert.equal((await queries.getDeploymentHistory(app.id))[0].revision, null);
+});
+
+test('a delayed successful push and redelivery converge once, keeping the true remote tip', async t => {
+  automation.appCI = false;
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'success-hook-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => Git.gitExec(['-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], { cwd: dir });
+  await git('init', '-q', '-b', 'main');
+  const commit = async value => {
+    fs.writeFileSync(path.join(dir, 'index.html'), value);
+    await git('add', '.');
+    await git('commit', '-qm', value);
+    return Git.currentHead(dir);
+  };
+  const first = await commit('stable');
+  const app = await Apps.createApp('success-hook', 'http-server');
+  const id = app.id;
+  await queries.upsertAppGitSource({ appId: id, url: require('node:url').pathToFileURL(dir).href,
+    branch: 'main', autoUpdate: true, webhookSecret: 'test' });
+  await Git.prepareForStart(app, await queries.getAppGitSource(id));
+  await queries.finishGitSync(id, { status: 'success', deployedCommit: first });
+  const event = await commit('earlier');
+  const latest = await commit('current');
+  t.mock.method(Git, 'isProcessRunning', async () => true);
+  await queries.setGitRemoteCommit(id, event);
+  await scheduler.syncApp(id, true);
+  await queries.setGitRemoteCommit(id, event);
+  await scheduler.syncApp(id, true);
+  await scheduler.syncApp(id);
+  const source = await queries.getAppGitSource(id);
+  assert.equal(source.remote_commit, latest);
+  assert.equal(source.deployed_commit, latest);
+  assert.equal((await queries.getDeploymentHistory(id)).length, 1);
+  assert.equal((await queries.getUpdateDiagnostics(id)).pending, 0);
+});
+
+test('an event arriving during a remote lookup remains queued', async t => {
+  const { id } = await Apps.createApp('newer-push', 'http-server', { url });
+  t.mock.method(Git, 'remoteHead', async () => {
+    await queries.setGitRemoteCommit(id, toSha);
+    return fromSha;
+  });
+  const sync = t.mock.method(Git, 'sync', async () => assert.fail('must recheck the newer event'));
+  await scheduler.syncApp(id, true);
+  assert.equal(sync.mock.callCount(), 0);
+  assert.equal((await queries.getAppGitSource(id)).remote_commit, toSha);
+  assert.equal((await queries.getUpdateDiagnostics(id)).pending, 1);
 });

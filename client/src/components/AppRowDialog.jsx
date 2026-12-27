@@ -3,6 +3,7 @@ import { Modal, Spin, Input, Checkbox, message } from 'antd'
 import { FolderFilled, FileOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import { getAppFiles, backupAppUrl, setAppHealth, measureBackup, getBackupStatus, getDeploymentHistory } from '../api/apps'
+import ReleaseComparison from './ReleaseComparison'
 import { ReleaseNumbers, ReleaseTimeline } from './ReleaseStatus'
 import EnvModal from './EnvModal'
 import GitModal from './GitModal'
@@ -13,6 +14,7 @@ import DeployLogDrawer from './DeployLogDrawer'
 export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClose }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(true)
+  const [compare, setCompare] = useState([])
   const [files, setFiles] = useState(null)
   const [deleteFiles, setDeleteFiles] = useState(false)
   const [schedule, setSchedule] = useState(null)
@@ -64,15 +66,20 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
       <Modal title={t('appCard.history') + ' · ' + app.name} open={open} afterClose={afterClose}
         footer={null} onCancel={close}>
         {!files ? <Spin /> : !files.length ? <p>{t('appCard.noHistory')}</p> : (
+          <>
+          {files.length > 1 && <ReleaseComparison rows={compare} />}
           <ol className="release-list">
             {files.map(item => (
               <li key={item.id}>
-                {new Date(item.finished_at.replace(' ', 'T') + 'Z').toLocaleString()}
+                {files.length > 1 && <Checkbox aria-label={t('release.compare') + ' ' + item.id}
+                  checked={compare.includes(item)} disabled={compare.length === 2 && !compare.includes(item)}
+                  onChange={e => setCompare(e.target.checked ? [...compare, item] : compare.filter(x => x !== item))} />}
+                {' '}{new Date(item.finished_at.replace(' ', 'T') + 'Z').toLocaleString()}
                 {' · '}{item.kind === 'git' ? 'Git' : t('common.start')}
                 {item.revision && <code title={item.revision}> {item.revision.slice(0, 8)}</code>}
-                {' · '}{t(item.status === 'succeeded' ? 'common.success' : 'common.error')}
+                {' · '}{t(item.status === 'staged' ? 'release.staged' : item.status === 'succeeded' ? 'common.success' : 'common.error')}
                 {item.releaseId && <code title={item.releaseId}> · #{item.releaseId.slice(0, 8)}</code>}
-                {item.phase && item.phase !== 'failed' && <span> · {t('release.' + item.phase)}</span>}
+                {item.phase && !['failed', 'staged'].includes(item.phase) && <span> · {t('release.' + item.phase)}</span>}
                 <ReleaseNumbers item={item} />
                 {item.trace && <ReleaseTimeline trace={item.trace}
                   now={Date.parse(item.finished_at.replace(' ', 'T') + 'Z')} />}
@@ -80,6 +87,7 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
               </li>
             ))}
           </ol>
+          </>
         )}
       </Modal>
     )
@@ -200,11 +208,13 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
           {' · '}{schedule.unavailable ? t('scheduled.unavailable') : schedule.enabled
             ? t('scheduled.every', { hours: schedule.intervalHours, keep: schedule.keep }) : t('automation.off')}
           {schedule.enabled && (
-            <div>{t('scheduled.' + (schedule.outcome || 'waiting'))}
+            <div>{t('scheduled.' + (schedule.damaged ? 'integrity' : schedule.outcome || 'waiting'))}
               {schedule.attemptedAt && ' · ' + new Date(schedule.attemptedAt).toLocaleString()}
             </div>
           )}
-          {schedule.revision && <div>{t('release.archive')} · <code>{schedule.revision.slice(0, 8)}</code></div>}
+          {schedule.checkedAt && !schedule.damaged && <div>{t('scheduled.verified')} · {new Date(schedule.checkedAt).toLocaleString()}</div>}
+          {schedule.repairedAt && <div>{t('scheduled.repaired')} · {new Date(schedule.repairedAt).toLocaleString()}</div>}
+          {schedule.revision && !schedule.damaged && <div>{t('release.archive')} · <code>{schedule.revision.slice(0, 8)}</code></div>}
           {schedule.lastSuccess && <div>{t('scheduled.last', {
             when: new Date(schedule.lastSuccess).toLocaleString(), size: schedule.bytes.toLocaleString()
           })}</div>}

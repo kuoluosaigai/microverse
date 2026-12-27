@@ -116,8 +116,11 @@ router.post('/apps/restore', (req, res, next) => {
       return res.status(400).json({ success: false, error: { message: 'No backup file provided' } });
     }
     try {
-      const app = await BackupManager.restoreBackup(req.file.path);
-      res.status(201).json({ success: true, data: app });
+      const preview = req.query.preview === 'true';
+      const data = await BackupManager.restoreBackup(req.file.path, {
+        preview, originalName: req.file.originalname, expected: req.body.sha256
+      });
+      res.status(preview ? 200 : 201).json({ success: true, data });
     } catch (error) {
       const isClientError = ['Invalid backup file', 'Invalid app name', 'Invalid deploy_type', 'already exists', 'Unsafe zip entry path']
         .some(s => error.message.includes(s));

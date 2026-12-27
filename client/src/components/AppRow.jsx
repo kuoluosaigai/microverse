@@ -71,8 +71,8 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
         <div className="sub">{typeLabel}</div>
         {app.git && (
           <div className="sub" style={{ textTransform: 'none', marginTop: 2 }}>
-            {release.observing ? t('release.confirmed') + ' · ' : 'git · '}
-            {app.git.deployed_commit ? app.git.deployed_commit.slice(0, 7) : '—'}
+            {release.observing || app.git.staged_commit ? t('release.confirmed') + ' · ' : 'git · '}
+            {app.git.deployed_commit ? app.git.deployed_commit.slice(0, 8) : '—'}
             {app.git.last_status === 'update_available' && (
               <span
                 style={{
@@ -94,7 +94,8 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
             {!app.httpHealth.ok && ' · ' + t(app.httpHealth.ok === null ? 'appCard.checkStale' : 'appCard.checkFailed')}
           </div>
         )}
-        {release.observing && <div className="sub">{t('release.serving')} · {app.git.pending_restart.slice(0, 8)}</div>}
+        {app.git?.staged_commit && <div className="sub git-revision">{t('release.staged')} · {app.git.staged_commit.slice(0, 8)}</div>}
+        {release.observing && <div className="sub git-revision">{t('release.serving')} · {app.git.pending_restart.slice(0, 8)}</div>}
         {release.cleanup && <div className="sub issue">{t('issues.cleanup_pending')}</div>}
         {release.pending && <div className="sub issue">{t('appCard.pendingRestart')}</div>}
         {app.git?.last_status === 'failed' && !deployFailedInline && (

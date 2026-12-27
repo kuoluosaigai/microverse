@@ -86,11 +86,12 @@ const receiver = require('node:http').createServer(async (req, res) => {
 async function interruptRelease(id, phaseName) {
   const child = require('node:child_process').spawn(process.execPath, ['-e', `
     const progress = require('./server/src/services/release-progress');
-    if (process.env.STOP_PHASE === 'reverted') {
+    if (['reverted', 'preview'].includes(process.env.STOP_PHASE)) {
       const preview = progress.preview;
       progress.preview = async (...args) => {
         await preview(...args);
         require('node:fs').unlinkSync(require('node:path').join(args[1], 'ready.txt'));
+        if (process.env.STOP_PHASE === 'preview') process.exit(45);
       };
     }
     const phase = progress.phase;
@@ -109,9 +110,29 @@ async function interruptRelease(id, phaseName) {
   const [code] = await require('node:events').once(child, 'exit');
   assert.equal(code, 45, 'release did not reach ' + phaseName);
   const bg = require('../server/src/services/blue-green');
-  const result = await Jobs.reconcileOnBoot({ onInterrupted: bg.recoverInterrupted });
-  assert.equal(result.converged, 1);
-  if (phaseName === 'reverted') {
+  // The first recovery worker dies after claiming the job but before
+  // switching traffic back. A different worker must reclaim its lease.
+  if (phaseName === 'preview') {
+    const recovery = require('node:child_process').spawn(process.execPath, ['-e', `
+      const { dbReady, queries } = require('./server/src/db');
+      const claim = queries.claimInterruptedRelease;
+      queries.claimInterruptedRelease = async (...args) => {
+        if ((await claim(...args)).changes) process.exit(46);
+        throw Error('Recovery claim failed');
+      };
+      dbReady.then(() => require('./server/src/services/deploy-jobs').reconcileOnBoot({
+        onInterrupted: require('./server/src/services/blue-green').recoverInterrupted
+      })).then(() => process.exit(1));
+    `], { cwd: path.join(__dirname, '..'), stdio: 'inherit' });
+    assert.equal((await require('node:events').once(recovery, 'exit'))[0], 46);
+    const oldJob = await queries.getDeployJob(id);
+    assert.equal(oldJob.recovery_pid, recovery.pid);
+    assert.equal(await queries.claimDeployJob({ appId: id, kind: 'pull', staleMs: 1, pid: process.pid }), false);
+  }
+  const result = await Jobs.reconcileOnBoot({ onInterrupted: bg.recoverInterrupted, periodic: phaseName === 'preview' });
+  assert.equal(result.converged, phaseName === 'preview' ? 0 : 1);
+  if (phaseName === 'reverted' || phaseName === 'preview') {
+    assert.equal((await queries.getDeployJob(id)).recovery_pid, null);
     assert.equal((await Jobs.reconcileOnBoot({ onInterrupted: bg.recoverInterrupted })).converged, 0);
     const history = await queries.getDeploymentHistory(id);
     const binding = await queries.getAppGitSource(id);
@@ -221,7 +242,32 @@ async function checkStaticRecovery() {
   await interruptRelease(app.id, 'reverted');
   assert.equal((await queries.getDeploymentHistory(app.id)).length, count + 1);
   assert.equal(await (await fetch(url)).text(), 'green');
+  await queries.setGitAutoUpdate(app.id, true);
+  fs.writeFileSync(path.join(fixture, 'ready.txt'), 'double-crash');
+  commit('commit', '-qam', 'Crash while reclaiming preview');
+  await interruptRelease(app.id, 'preview');
+  assert.equal((await queries.getDeploymentHistory(app.id)).length, count + 2);
+  assert.equal(await read(), 200);
+  assert.equal((await queries.getAppGitSource(app.id)).auto_update, 0);
+  console.log('Reclaimed interrupted recovery and restored the old healthy route');
   await Deploy.stopApp(app.id);
+  // A stopped app may download multiple revisions, but neither of them
+  // may consume the rollback target before it has actually served.
+  await queries.setGitAutoUpdate(app.id, true);
+  for (const body of ['staged-1', 'staged-2']) {
+    fs.writeFileSync(path.join(fixture, 'ready.txt'), body);
+    commit('commit', '-qam', body);
+    await scheduler.syncApp(app.id);
+    const state = await queries.getAppGitSource(app.id);
+    assert.equal(state.deployed_commit, good);
+    assert.equal(state.staged_commit, commit('rev-parse', 'HEAD'));
+    assert.equal(Git.rollbackTarget(state), good);
+  }
+  const rolled = await Git.sync(await queries.getAppById(app.id), { rollbackCommit: good });
+  assert.equal(rolled.status, 'success');
+  assert.equal((await queries.getAppGitSource(app.id)).staged_commit, null);
+  assert.equal((await queries.getAppById(app.id)).status, 'stopped');
+  console.log('Preserved the healthy revision across two offline updates and a rollback');
   assert.equal((await queries.setHealth(app.id, '/ready.txt', '200', true, 0)).changes, 1);
   const next = await Deploy.deployApp(app.id);
   assert.equal(next.port, started.port);
@@ -342,7 +388,8 @@ async function run() {
   assert.equal(notifications.filter(n => n.step === 'cleanup').length, 1);
   assert.deepEqual(notifications.filter(n => n.step !== 'cleanup').map(n => [n.event, n.app, n.status]), [
     ['update_failed', 'cross-chat', 'failed'], ['update_failed', 'static-check', 'failed'],
-    ['update_failed', 'static-check', 'failed'], ['update_failed', 'static-check', 'failed']
+    ['update_failed', 'static-check', 'failed'], ['update_failed', 'static-check', 'failed'],
+    ['update_failed', 'static-check', 'failed']
   ]);
   console.log('Verified pause and failure notification for each rejected release');
   assert.equal((await PM.getAllProcessStatus()).length, 0);

@@ -17,7 +17,7 @@ import DeployLogDrawer from './DeployLogDrawer'
 // that returned 202 owns nothing further — the job row is the only reporter.
 const PULL_POLL_INTERVAL_MS = 2000
 
-const shortSha = (sha) => (sha ? sha.slice(0, 7) : '—')
+const shortSha = (sha) => (sha ? sha.slice(0, 8) : '—')
 
 // SQLite CURRENT_TIMESTAMP is UTC without a timezone marker; parse it as UTC so
 // the operator sees their local time instead of a value shifted by their offset.
@@ -462,6 +462,10 @@ function GitModal({ open, app, onClose, onChanged, afterClose }) {
                 <span title={source.deployedCommit || ''}>
                   {shortSha(source.deployedCommit)}
                 </span>
+                {source.stagedCommit && <>
+                  <span className="metric-label">{t('release.staged')}</span>
+                  <span title={source.stagedCommit}>{shortSha(source.stagedCommit)}</span>
+                </>}
                 <span className="metric-label">{t('git.remoteCommit')}</span>
                 <span title={source.remoteCommit || ''}>
                   {shortSha(source.remoteCommit)}

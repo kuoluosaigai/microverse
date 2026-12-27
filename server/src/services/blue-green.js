@@ -63,27 +63,28 @@ async function stop(app) {
 async function recoverInterrupted({ app_id: id, pid }) {
   if (await recoverSettled(id, pid)) return;
   if (!(await queries.claimInterruptedRelease(id, pid)).changes) return;
-  try {
-    const app = await queries.getAppById(id);
-    const pending = await progress.current(id);
-    const binding = await queries.getAppGitSource(id);
-    if (pending?.phase === 'observing' && binding?.pending_restart && app.path === pending.target_dir) {
-      await rejectTraffic({ ...app, path: pending.base_dir }, pending.target_dir,
-        pending.target_sha, 'Interrupted during observation', {});
-      return;
+  const app = await queries.getAppById(id);
+  const pending = await progress.current(id);
+  const binding = await queries.getAppGitSource(id);
+  if (pending?.phase === 'observing' && binding?.pending_restart && app.path === pending.target_dir) {
+    if (pending.release_id !== binding.release_id || pending.target_sha !== binding.pending_restart) {
+      throw Error('Interrupted checkout no longer matches its release');
     }
-    if (app.status === 'stopped') await stop(app);
-    else {
-      const dirs = directories(app);
-      const inactive = path.resolve(app.path) === dirs.blue ? dirs.green : dirs.blue;
-      await removeProcesses([workerName(app, inactive)]);
-    }
-  } finally {
-    if ((await queries.getAppGitSource(id))?.last_status === 'updating') {
-      await queries.finishGitSync(id, { status: 'failed', error: 'Interrupted release. Verify the active revision.', pauseUpdates: true });
-      await queries.recordUpdateCheck(id, 'paused');
-      await progress.phase(id, 'interrupted', { final: true });
-    }
+    await rejectTraffic({ ...app, path: pending.base_dir }, pending.target_dir,
+      pending.target_sha, 'Interrupted during observation', {});
+    return;
+  }
+  if (app.status === 'stopped') await stop(app);
+  else {
+    const dirs = directories(app);
+    const inactive = path.resolve(app.path) === dirs.blue ? dirs.green : dirs.blue;
+    await removeProcesses([workerName(app, inactive)]);
+  }
+  // A thrown error keeps the pending SHA intact for the next recovery.
+  if ((await queries.getAppGitSource(id))?.last_status === 'updating') {
+    await queries.finishGitSync(id, { status: 'failed', error: 'Interrupted release. Verify the active revision.', pauseUpdates: true });
+    await queries.recordUpdateCheck(id, 'paused');
+    await progress.phase(id, 'interrupted', { final: true });
   }
 }
 

@@ -9,28 +9,29 @@ const MB = 1024 ** 2;
 // on large dependency trees and label partial estimates as lower bounds.
 async function footprint(root, limit = 12000) {
   const dirs = [root];
-  let bytes = 0, entries = 0, files = [];
-  async function flush() {
-    const stats = await Promise.all(files.map(file => fs.lstat(file)));
-    for (const stat of stats) if (stat.isFile()) bytes += stat.size;
-    files = [];
-  }
-  while (dirs.length) {
-    const dir = dirs.pop();
-    const stream = await fs.opendir(dir);
+  let bytes = 0, entries = 0;
+  // Walk a bounded set of sibling directories concurrently. Share the
+  // entry budget across readers and drain pending stats before returning.
+  async function scan(dir) {
+    const files = [];
+    async function flush() {
+      const stats = await Promise.all(files.splice(0).map(file => fs.lstat(file)));
+      for (const stat of stats) if (stat.isFile()) bytes += stat.size;
+    }
+    const stream = await fs.opendir(dir, { bufferSize: 64 });
     for await (const entry of stream) {
-      if (++entries > limit) {
-        await flush();
-        return { bytes, partial: true };
-      }
+      if (++entries > limit) break;
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) dirs.push(file);
       else if (entry.isFile()) files.push(file);
       if (files.length === 32) await flush();
     }
+    if (files.length) await flush();
   }
-  await flush();
-  return { bytes, partial: false };
+  while (dirs.length && entries <= limit) {
+    await Promise.all(dirs.splice(-4).map(scan));
+  }
+  return { bytes, partial: entries > limit };
 }
 
 const freeMemory = () => Math.floor((process.availableMemory?.() ?? os.freemem()) / MB);

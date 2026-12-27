@@ -230,7 +230,8 @@
       "updating": "Updating",
       "success": "Success",
       "failed": "Failed",
-      "update_available": "Update available"
+      "update_available": "Update available",
+      "staged": "Downloaded, awaiting startup checks"
     },
     "retryRejected": "Pull again? Last rejected version was {{sha}}",
     "retryHelp": "This pulls the latest branch head. An unchanged head retries the rejected version."
@@ -333,7 +334,13 @@
     "deferred": "Deployment detected. Backup deferred until the next check.",
     "rotation": "Backup saved. Some older archives could not be removed.",
     "failed": "Backup failed. Check disk space, permissions and service logs.",
-    "unavailable": "Unable to load the backup status"
+    "unavailable": "Unable to load the backup status",
+    "integrity": "Archive mismatch. Check storage and back up again.",
+    "verified": "Verified",
+    "repaired": "Replacement saved",
+    "preview": "Confirm app restore",
+    "trusted": "This file matches a scheduled archive recorded on this server.",
+    "external": "No matching local record. Check the source and revision before restoring."
   },
   "issues": {
     "title": "Needs attention",
@@ -363,7 +370,8 @@
     "snapshot_failed": "Check snapshot, rotation and recovery results.",
     "mirror_local": "Mirror and snapshots share a filesystem. A disk failure could affect both.",
     "mirror_error": "Mirror unavailable or identity check failed. Check the mount.",
-    "cleanup_pending": "Previous worker needs cleanup"
+    "cleanup_pending": "Previous worker needs cleanup",
+    "backup_integrity": "Scheduled ZIP failed verification. A replacement is pending."
   },
   "automation": {
     "platform": "Unattended upgrades",
@@ -397,7 +405,8 @@
     "invalid_signature": "Invalid signature. Check the secret and JSON content type.",
     "help": "Redeliver a push as application/json from GitHub Webhooks, then refresh diagnostics.",
     "refresh": "Refresh diagnostics",
-    "quarantined": "Rejected commit held for manual retry"
+    "quarantined": "Rejected commit held for manual retry",
+    "staged": "Downloaded, awaiting startup checks"
   },
   "update": {
     "title": "Platform update",
@@ -493,14 +502,25 @@
     "cleanup": "Cleanup pending · {{attempts}} failures · retry at {{time}}",
     "preflight": "Capacity check",
     "proxy": "Gateway check",
-    "capacity": "Free disk {{diskMb}} MiB · checkout estimate {{checkoutMb}} MiB · available memory {{memoryMb}} MiB · runtime sample {{workerMb}} MiB",
+    "capacity": "Free disk {{diskMb}} MiB · checkout estimate {{checkoutMb}} MiB · available memory {{memoryMb}} MiB · runtime sample {{workerMb}} MiB",
     "partial": "Partial scan. Remaining headroom is uncertain.",
-    "recentDisk": "Recent peak disk use +{{mb}} MiB",
-    "diskDrop": "Largest observed disk usage increase · {{mb}} MiB",
-    "freeAfter": "Free disk {{freeDiskMb}} MiB · available memory {{freeMemoryMb}} MiB",
+    "recentDisk": "Recent peak disk use +{{mb}} MiB",
+    "diskDrop": "Largest observed disk usage increase · {{mb}} MiB",
+    "freeAfter": "Free disk {{freeDiskMb}} MiB · available memory {{freeMemoryMb}} MiB",
     "blockedCapacity": "Reserve requirement blocks this release",
     "lowCapacity": "Low capacity",
     "inspection": "Last mirror check · {{n}} repairs",
-    "restoreCounts": "Recovery drills passed {{restores}} · failed {{restoreFailures}}"
+    "restoreCounts": "Recovery drills passed {{restores}} · failed {{restoreFailures}}",
+    "staged": "Downloaded, awaiting startup checks",
+    "compare": "Compare releases",
+    "compareHint": "Select two records to compare revisions and phase times.",
+    "diskDelta": "Disk usage increase",
+    "localCheck": "Local snapshot checked",
+    "localRepair": "Local replacements · {{n}}",
+    "drill": "Run a recovery drill",
+    "checking": "Checking recovery in temporary storage…",
+    "passed": "Recovery drill passed",
+    "busy": "Backup or upgrade in progress. Try again later.",
+    "drillError": "Recovery drill failed. Check snapshots and storage."
   }
 }

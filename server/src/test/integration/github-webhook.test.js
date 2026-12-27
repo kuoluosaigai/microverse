@@ -76,6 +76,7 @@ const fileUrl = (dir) => 'file://' + path.resolve(dir).replace(/\\/g, '/');
 function makeRepo(dir) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'a.txt'), 'one');
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { start: 'node index.js' } }));
   return [
     ['init', '-q', '-b', 'main'],
     ['-c', 'user.name=Test', '-c', 'user.email=t@example.com', 'add', '.'],
@@ -284,14 +285,16 @@ test('duplicate delivery of the same SHA is idempotent (no second build)', async
 
   const second = await postWebhook(app.id, body);
   assert.equal(second.status, 202);
-  await waitFor(() => completed === 2);
+  await waitFor(async () => (await queries.getUpdateDiagnostics(app.id))?.outcome === 'staged');
 
-  assert.equal(syncs, 2);
+  assert.equal(syncs, 1);
+  assert.equal((await queries.getDeploymentHistory(app.id)).length, 1);
   assert.equal(builds, 1, 'the same SHA must not trigger a second build');
   const source = await queries.getAppGitSource(app.id);
-  assert.equal(source.deployed_commit, secondSha);
+  assert.equal(source.deployed_commit, firstSha);
+  assert.equal(source.staged_commit, secondSha);
   assert.equal(source.remote_commit, secondSha);
-  assert.equal(source.last_status, 'success');
+  assert.equal(source.last_status, 'staged');
 });
 
 test('diagnostics distinguish verified events from signature failures and reset on secret rotation', async () => {

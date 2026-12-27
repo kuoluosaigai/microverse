@@ -25,10 +25,10 @@ async function recoverSettled(id, pid) {
   const failed = release.outcome === 'failed' ||
     (!releaseId && release.last_status === 'failed' && ['reverted', 'blocked', 'failed'].includes(phase));
   if (!committed && !failed) return false;
-  const resumed = await dbRun(`UPDATE app_deploy_job SET status='running',pid=?,finished_at=NULL,message=NULL
-    WHERE app_id=? AND kind='pull' AND pid=? AND status='failed' AND job_token IS ?
+  const resumed = await dbRun(`UPDATE app_deploy_job SET status='running',pid=?,finished_at=NULL,message=NULL,recovery_pid=NULL
+    WHERE app_id=? AND kind='pull' AND pid=? AND status='failed' AND job_token IS ? AND (recovery_pid IS NULL OR recovery_pid=?)
     AND EXISTS(SELECT 1 FROM release_progress WHERE app_id=? AND started=? AND release_id IS ?)`,
-  [process.pid, id, pid, release.job_token, id, release.started, releaseId]);
+  [process.pid, id, pid, release.job_token, process.pid, id, release.started, releaseId]);
   if (!resumed.changes) return true;
 
   const app = { ...release, id };
@@ -68,7 +68,7 @@ async function recoverSettled(id, pid) {
       await queries.setGitAutoUpdate(id, false);
       await queries.recordUpdateCheck(id, 'paused');
       await progress.phase(id, 'interrupted', { final: true });
-      await notifyFailure({ app: app.name, sha, status: 'failed', step: 'recovery' });
+      await notifyFailure({ app: app.name, sha, status: 'failed', step: 'recovery', deliveryId: releaseId || undefined });
     }
   }
 }

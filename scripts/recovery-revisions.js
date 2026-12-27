@@ -40,7 +40,7 @@ async function revisions(db, apps, root) {
   for (const row of rows) {
     const app = byId.get(row.app_id);
     if (!app) throw Error('Missing application for Git binding');
-    if (row.pending_restart || row.last_status === 'updating') {
+    if (row.staged_commit || row.pending_restart || row.last_status === 'updating') {
       throw Error('Unconfirmed revision for ' + app.name + '. Finish or roll back the deployment before migration.');
     }
     const head = await checkoutHead(root ? path.join(root, app.name) : app.path, app.name);

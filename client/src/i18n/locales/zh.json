@@ -230,7 +230,8 @@
       "updating": "更新中",
       "success": "成功",
       "failed": "失败",
-      "update_available": "有更新"
+      "update_available": "有更新",
+      "staged": "已下载，待启动验证"
     },
     "retryRejected": "重新拉取？上次失败版本为 {{sha}}",
     "retryHelp": "将拉取当前分支最新提交。若版本未变，将重新验证已隔离的版本。"
@@ -333,7 +334,13 @@
     "deferred": "备份期间发生部署，已推迟到下一轮检查。",
     "rotation": "新备份已保存，部分旧备份未能清理。",
     "failed": "备份失败，请检查磁盘空间、目录权限和服务日志。",
-    "unavailable": "暂时无法读取备份记录"
+    "unavailable": "暂时无法读取备份记录",
+    "integrity": "归档校验失败，请检查存储并重新备份",
+    "verified": "已核验",
+    "repaired": "重新备份完成",
+    "preview": "确认恢复应用",
+    "trusted": "文件与本机保存的定时备份摘要一致。",
+    "external": "本机没有匹配的校验记录。请核对来源和版本后再恢复。"
   },
   "issues": {
     "title": "待处理事项",
@@ -363,7 +370,8 @@
     "snapshot_failed": "平台快照、轮换或恢复验证异常，请核对最近成功时间。",
     "mirror_local": "镜像与本地快照位于同一文件系统，无法防范整盘损坏。",
     "mirror_error": "镜像目标不可用或身份验证失败，请核对挂载。",
-    "cleanup_pending": "旧进程仍待清理"
+    "cleanup_pending": "旧进程仍待清理",
+    "backup_integrity": "定时 ZIP 校验失败，等待重新备份"
   },
   "automation": {
     "platform": "无人值守升级",
@@ -397,7 +405,8 @@
     "invalid_signature": "签名无效，请核对密钥和 JSON 格式",
     "help": "在 GitHub 仓库的 Webhooks 中重新投递一次 push，使用 application/json，然后刷新诊断。",
     "refresh": "刷新诊断",
-    "quarantined": "已隔离失败提交，手动拉取可重试"
+    "quarantined": "已隔离失败提交，手动拉取可重试",
+    "staged": "已下载，待启动验证"
   },
   "update": {
     "title": "平台更新",
@@ -493,14 +502,25 @@
     "cleanup": "待清理 · 已失败 {{attempts}} 次 · {{time}} 重试",
     "preflight": "容量预检",
     "proxy": "入口检查",
-    "capacity": "可用磁盘 {{diskMb}} MiB · 另一份代码约 {{checkoutMb}} MiB · 可用内存 {{memoryMb}} MiB · 运行内存参考 {{workerMb}} MiB",
+    "capacity": "可用磁盘 {{diskMb}} MiB · 另一份代码约 {{checkoutMb}} MiB · 可用内存 {{memoryMb}} MiB · 运行内存参考 {{workerMb}} MiB",
     "partial": "目录扫描不完整，无法确认剩余空间",
-    "recentDisk": "近期磁盘用量最大增幅 {{mb}} MiB",
-    "diskDrop": "本次磁盘用量最大增幅 · {{mb}} MiB",
-    "freeAfter": "剩余磁盘 {{freeDiskMb}} MiB · 可用内存 {{freeMemoryMb}} MiB",
+    "recentDisk": "近期磁盘用量最大增幅 {{mb}} MiB",
+    "diskDrop": "本次磁盘用量最大增幅 · {{mb}} MiB",
+    "freeAfter": "剩余磁盘 {{freeDiskMb}} MiB · 可用内存 {{freeMemoryMb}} MiB",
     "blockedCapacity": "未满足预留空间，已停止发布",
     "lowCapacity": "容量偏低",
     "inspection": "最近镜像校验 · 已补齐 {{n}} 次",
-    "restoreCounts": "恢复演练成功 {{restores}} 次 · 失败 {{restoreFailures}} 次"
+    "restoreCounts": "恢复演练成功 {{restores}} 次 · 失败 {{restoreFailures}} 次",
+    "staged": "已下载，待启动验证",
+    "compare": "对比发布",
+    "compareHint": "勾选两条记录，对比版本和各阶段耗时。",
+    "diskDelta": "磁盘用量增幅",
+    "localCheck": "本地快照校验",
+    "localRepair": "本地已补备 {{n}} 次",
+    "drill": "立即演练恢复",
+    "checking": "正在临时目录中验证恢复…",
+    "passed": "恢复演练通过",
+    "busy": "备份或升级进行中，请稍后再试",
+    "drillError": "恢复演练失败，请检查快照和存储"
   }
 }

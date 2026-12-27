@@ -41,6 +41,7 @@ async function toSourceData(req, app, source) {
     webhookUrl: `${req.protocol}://${req.get('host')}/api/webhooks/github/${app.id}`,
     webhookSecret: source.webhook_secret,
     deployedCommit: source.deployed_commit,
+    ...(source.staged_commit && { stagedCommit: source.staged_commit }),
     ...(GitLifecycle.rollbackTarget(source) ? { rollbackCommit: GitLifecycle.rollbackTarget(source) } : {}),
     remoteCommit: source.remote_commit,
     syncedAt: source.synced_at,

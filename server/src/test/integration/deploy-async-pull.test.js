@@ -48,6 +48,7 @@ function gitRun(args, cwd) {
 async function makeRepo(dir) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'a.txt'), 'one');
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { start: 'node index.js' } }));
   await gitRun(['init', '-q', '-b', 'main'], dir);
   await gitRun(['-c', 'user.name=Test', '-c', 'user.email=t@example.com', 'add', '.'], dir);
   await gitRun(
@@ -241,11 +242,11 @@ test('pull writes its npm output into the job log file', async () => {
     deploy.body.data.logTail.includes('npm install: fake pull transcript'),
     `job log tail was: ${JSON.stringify(deploy.body.data.logTail)}`
   );
-  assert.equal((await queries.getAppGitSource(app.id)).deployed_commit, newSha);
+  assert.equal((await queries.getAppGitSource(app.id)).staged_commit, newSha);
 });
 
 test('app_git_source still owns the outcome: last_status/deployed_commit/last_error', async () => {
-  const { app, src } = await makeGitApp('pull-source-truth');
+  const { app, src, prevSha } = await makeGitApp('pull-source-truth');
   stubClaimEnvironment();
   stoppedProcess();
   await commitTo(src, 'two', 'two');
@@ -264,14 +265,16 @@ test('app_git_source still owns the outcome: last_status/deployed_commit/last_er
   // app_git_source is still the outcome owner, written by the unchanged sync
   // bookkeeping (finishGitSync), and the app response surfaces it (Task 8).
   const source = await queries.getAppGitSource(app.id);
-  assert.equal(source.last_status, 'success');
-  assert.equal(source.deployed_commit, newSha);
+  assert.equal(source.last_status, 'staged');
+  assert.equal(source.deployed_commit, prevSha);
+  assert.equal(source.staged_commit, newSha);
   assert.equal(source.last_error, null);
   assert.equal(source.sync_started_at, null, 'the sync claim was released');
 
   const get = await agent.get(`/api/apps/${app.id}`).expect(200);
-  assert.equal(get.body.data.git.last_status, 'success');
-  assert.equal(get.body.data.git.deployed_commit, newSha);
+  assert.equal(get.body.data.git.last_status, 'staged');
+  assert.equal(get.body.data.git.deployed_commit, prevSha);
+  assert.equal(get.body.data.git.staged_commit, newSha);
 });
 
 test('rollback path still runs and its output lands in the same log', async () => {

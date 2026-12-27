@@ -103,8 +103,8 @@ async function initDatabase() {
 // Idempotent: safe on fresh DBs (column already in schema) and existing DBs.
 async function applyMigrations() {
   for (const [table, column, type = 'TEXT'] of [
-    ['app_deploy_job', 'job_token'],
-    ['app_git_source', 'release_id'], ['app_git_source', 'attempted_sha'],
+    ['app_deploy_job', 'job_token'], ['app_deploy_job', 'recovery_pid', 'INTEGER'],
+    ['app_git_source', 'staged_commit'], ['app_git_source', 'release_id'], ['app_git_source', 'attempted_sha'],
     ['app_git_source', 'automatic', 'INTEGER NOT NULL DEFAULT 0'],
     ['deployment_history', 'release_id'], ['deployment_history', 'phase'], ['deployment_history', 'trace'],
     ['release_progress', 'release_id'], ['release_progress', 'job_token'],
@@ -123,6 +123,14 @@ async function applyMigrations() {
       if (!/duplicate column name/i.test(error.message)) throw error;
     }
   }
+  // Recover a pre-upgrade observation whose old boot worker died after
+  // recording failure. A completed rollback must never be picked up again.
+  await dbRun(`UPDATE app_deploy_job AS j SET recovery_pid=0
+    WHERE j.kind='pull' AND j.status='failed' AND j.recovery_pid IS NULL AND EXISTS (
+      SELECT 1 FROM release_progress r JOIN app_git_source g ON g.app_id=r.app_id
+      JOIN apps a ON a.id=r.app_id WHERE r.app_id=j.app_id AND a.blue_green=1
+      AND r.job_token=j.job_token AND r.release_id=g.release_id AND r.phase='observing'
+      AND r.finished IS NULL AND a.path=r.target_dir AND g.last_status='updating')`);
   const gitCols = await dbAll('PRAGMA table_info(app_git_source)');
   if (!gitCols.some(c => c.name === 'pending_restart')) {
     try {
@@ -139,7 +147,7 @@ async function applyMigrations() {
   }
   // Both history triggers are installed in one transaction. An upgrade
   // can race another PM2 worker, so the SQL is safe to apply twice.
-  const history = await dbGet("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='finalize_release'");
+  const history = await dbGet("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='record_git' AND instr(sql,'staged')>0");
   if (!history) {
     await dbExec(fs.readFileSync(path.join(__dirname, 'release-history.sql'), 'utf8'));
   }
@@ -198,7 +206,11 @@ const queries = {
   claimInterruptedRelease: (id, pid) => dbRun(
     `UPDATE app_git_source SET last_status='updating', sync_started_at=CURRENT_TIMESTAMP
        WHERE app_id=? AND EXISTS (SELECT 1 FROM apps a JOIN app_deploy_job j ON j.app_id=a.id
-         WHERE a.id=app_git_source.app_id AND a.blue_green=1 AND j.status='failed' AND j.pid=?)`, [id, pid]),
+         WHERE a.id=app_git_source.app_id AND a.blue_green=1 AND j.status='failed' AND j.pid=?
+         AND NOT EXISTS (SELECT 1 FROM release_progress r WHERE r.app_id=a.id
+           AND (r.job_token=j.job_token OR (r.phase='observing' AND r.finished IS NULL))
+           AND (r.job_token IS NOT j.job_token OR r.release_id IS NOT app_git_source.release_id
+                OR a.path NOT IN (r.base_dir,r.target_dir))))`, [id, pid]),
   greenDirectory: id => dbGet('SELECT path FROM release_directories WHERE app_id=?', [id]),
   registerGreen: (id, dir) => dbRun('INSERT INTO release_directories(app_id,path) VALUES (?,?)', [id, dir]),
   releaseSlots: id => dbAll('SELECT * FROM release_slots WHERE app_id=?', [id]),
@@ -354,8 +366,8 @@ const queries = {
               job_token = excluded.job_token,
               log_path = excluded.log_path,
               finished_at = NULL
-        WHERE app_deploy_job.status IN ('succeeded', 'failed')
-           OR app_deploy_job.started_at < datetime('now', ?)`,
+        WHERE app_deploy_job.recovery_pid IS NULL AND (app_deploy_job.status IN ('succeeded', 'failed')
+           OR app_deploy_job.started_at < datetime('now', ?))`,
       [appId, kind, pid, logPath, appId, modifier]
     );
     return result.changes > 0;
@@ -415,6 +427,19 @@ const queries = {
     [status, message ?? null, step ?? null, appId, pid]
   ),
 
+  // Record the unfinished recovery in the very same write that terminates
+  // the old job. 0 means waiting, a positive PID owns the retry.
+  interruptJob: (row, message, recover) => dbRun(
+    `UPDATE app_deploy_job SET status='failed',message=?,finished_at=CURRENT_TIMESTAMP,
+      recovery_pid=CASE WHEN ? AND kind='pull' AND EXISTS
+        (SELECT 1 FROM apps WHERE id=app_id AND blue_green=1) THEN 0 END
+      WHERE app_id=? AND pid=? AND job_token IS ? AND status='running'`,
+    [message, Number(recover), row.app_id, row.pid, row.job_token]),
+  pendingRecoveries: () => dbAll(
+    `SELECT j.* FROM app_deploy_job j WHERE j.status='failed' AND j.recovery_pid IS NOT NULL`),
+  ownRecovery: (row, owner) => dbRun(
+    `UPDATE app_deploy_job SET recovery_pid=? WHERE app_id=? AND pid=? AND job_token IS ?
+      AND status='failed' AND recovery_pid IS ?`, [owner, row.app_id, row.pid, row.job_token, row.recovery_pid]),
   // Jobs still 'running' — boot-time convergence input (crashed worker left
   // claims behind; reconcileOnBoot turns them terminal).
   listNonTerminalDeployJobs: () => dbAll(
@@ -436,13 +461,15 @@ const queries = {
   // finishes between two observations of the application.
   listBackupIds: () => dbAll('SELECT id FROM apps ORDER BY id'),
   getBackupGuard: id => dbGet(
-    `SELECT a.*, g.deployed_commit AS revision, g.pending_restart,
+    `SELECT a.*, g.deployed_commit AS revision, COALESCE(g.pending_restart,g.staged_commit) AS pending_restart,
       (SELECT MAX(id) FROM deployment_history WHERE app_id=a.id) AS generation,
       (EXISTS(SELECT 1 FROM app_deploy_job WHERE app_id=a.id AND status='running')
        OR EXISTS(SELECT 1 FROM app_git_source WHERE app_id=a.id AND last_status='updating')) AS busy
       FROM apps a LEFT JOIN app_git_source g ON g.app_id=a.id WHERE a.id=?`, [id]),
   getBackupStatus: id => dbGet(
-    'SELECT attempted_at AS attemptedAt, outcome, saved_at AS lastSuccess, bytes, revision FROM scheduled_backup_status WHERE app_id=?', [id]),
+    `SELECT b.attempted_at AS attemptedAt, b.outcome, b.saved_at AS lastSuccess, b.bytes, b.revision,
+      c.checked_at AS checkedAt, c.repaired_at AS repairedAt, c.damaged
+      FROM scheduled_backup_status b LEFT JOIN archive_checks c USING(app_id,saved_at) WHERE b.app_id=?`, [id]),
   recordBackup: (id, time, outcome, bytes = null, revision = null) => dbRun(
     `INSERT INTO scheduled_backup_status(app_id,attempted_at,outcome,saved_at,bytes,revision)
      SELECT id,?,?,?,?,? FROM apps WHERE id=?
@@ -460,6 +487,13 @@ const queries = {
      ON CONFLICT(app_id) DO UPDATE SET webhook_at = excluded.webhook_at, webhook_result = excluded.webhook_result,
        verified_at = COALESCE(excluded.verified_at, verified_at)`,
     [id, Date.now(), result, verified ? Date.now() : null]),
+  // Do not let the completion of an older pull erase a newer webhook.
+  recordHeadCheck: (id, sha, outcome) => dbRun(
+    `INSERT INTO app_update_status(app_id, checked_at, outcome, pending)
+     SELECT app_id, ?, CASE WHEN remote_commit IS ? THEN ? ELSE 'queued' END,
+       remote_commit IS NOT ? FROM app_git_source WHERE app_id=? AND auto_update=1
+     ON CONFLICT(app_id) DO UPDATE SET checked_at=excluded.checked_at,
+       outcome=excluded.outcome,pending=excluded.pending`, [Date.now(), sha, outcome, sha, id]),
   recordUpdateCheck: (id, outcome, pending = false) => dbRun(
     `INSERT INTO app_update_status(app_id, checked_at, outcome, pending) VALUES (?, ?, ?, ?)
      ON CONFLICT(app_id) DO UPDATE SET checked_at = excluded.checked_at,
@@ -503,6 +537,10 @@ const queries = {
     );
   },
 
+  // Never replace a webhook which arrived while ls-remote was in flight.
+  observeHead: (id, source, sha) => dbRun(
+    `UPDATE app_git_source SET remote_commit=? WHERE app_id=? AND url=? AND branch=?
+      AND remote_commit IS ? AND auto_update=1`, [sha, id, source.url, source.branch, source.remote_commit]),
   setGitRemoteCommit: (appId, sha) => dbRun(
     'UPDATE app_git_source SET remote_commit = ?, updated_at = CURRENT_TIMESTAMP WHERE app_id = ?',
     [sha, appId]
@@ -516,7 +554,7 @@ const queries = {
   // Drop deployment progress (new repo/branch binding) but keep the binding.
   resetGitSourceProgress: (appId) => dbRun(
     `UPDATE app_git_source SET
-       deployed_commit = NULL,
+       deployed_commit = NULL, staged_commit = NULL,
        previous_commit = NULL,
        pending_restart = NULL,
        remote_commit = NULL,
@@ -539,6 +577,7 @@ const queries = {
           SET last_status = 'updating', sync_started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP,
               release_id=lower(hex(randomblob(16))), attempted_sha=NULL, automatic=?
         WHERE app_id = ?
+          AND NOT EXISTS (SELECT 1 FROM app_deploy_job WHERE app_id=app_git_source.app_id AND recovery_pid IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM release_cleanup WHERE app_id=app_git_source.app_id AND owner IS NOT NULL)
           AND (last_status != 'updating'
                OR sync_started_at IS NULL
@@ -548,6 +587,9 @@ const queries = {
     return result.changes > 0;
   },
 
+  stageCheckout: (id, sha) => dbRun(
+    `UPDATE app_git_source SET staged_commit=CASE WHEN deployed_commit IS NOT ? THEN ? END
+       WHERE app_id=? AND last_status='updating'`, [sha, sha, id]),
   setPendingRestart: (appId, commit) => dbRun(
     'UPDATE app_git_source SET pending_restart = ? WHERE app_id = ?', [commit, appId]
   ),
@@ -557,6 +599,7 @@ const queries = {
   finishGitSync: (appId, { status, error, deployedCommit, remoteCommit, pauseUpdates = false, recovered = false, promotePath = null, attemptedCommit = null } = {}) => dbRun(
     `UPDATE app_git_source SET
        last_status = ?, promote_path = ?, attempted_sha = ?,
+       staged_commit = CASE WHEN ?='success' THEN NULL WHEN ?='staged' THEN ? ELSE staged_commit END,
        pending_restart = CASE WHEN ? THEN NULL ELSE pending_restart END,
        last_error = ?,
        previous_commit = CASE WHEN ? IS NOT NULL AND ? != deployed_commit THEN deployed_commit ELSE previous_commit END,
@@ -568,7 +611,7 @@ const queries = {
        sync_started_at = NULL,
        updated_at = CURRENT_TIMESTAMP
      WHERE app_id = ?`,
-    [status, promotePath, attemptedCommit, status === 'success' || recovered ? 1 : 0, error ?? null, deployedCommit ?? null, deployedCommit ?? null, pauseUpdates ? 1 : 0, status,
+    [status, promotePath, attemptedCommit, status, status, attemptedCommit, status === 'success' || status === 'staged' || recovered ? 1 : 0, error ?? null, deployedCommit ?? null, deployedCommit ?? null, pauseUpdates ? 1 : 0, status,
       deployedCommit ?? null, remoteCommit ?? null, deployedCommit ?? null, appId]
   ),
 

@@ -13,6 +13,16 @@ router.get('/system/issues', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+router.post('/system/recovery/drill', async (req, res) => {
+  try {
+    const data = await require('../services/platform-snapshots').drill();
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(error.busy ? 409 : 500).json({ success: false,
+      error: { message: error.busy ? 'Backup or update in progress' : 'Recovery drill failed' } });
+  }
+});
+
 router.get('/system/version', async (req, res, next) => {
   try {
     res.json({ success: true, data: await UpdateManager.getVersionInfo() });

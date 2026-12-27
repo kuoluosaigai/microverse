@@ -129,6 +129,7 @@ class DeployManager {
         const prepared = await GitLifecycle.prepareForStart(app, source);
         perf.lap('git-prepare(clone/fetch/reset/clean)');
         gitCommit = prepared.commit;
+        if (gitCommit) await queries.stageCheckout(appId, gitCommit);
         gitWarning = prepared.warning || null;
         // A fetch failure is not fatal: the last good checkout still starts.
         if (gitWarning) console.warn(`[git] ${app.name}: ${gitWarning}`);
@@ -255,7 +256,7 @@ class DeployManager {
         if (launching && source.deployed_commit && gitCommit && source.deployed_commit !== gitCommit) {
           await queries.setPendingRestart(appId, gitCommit).catch(() => {});
         }
-        await queries.finishGitSync(appId, { status: 'failed', error: err.message });
+        await queries.finishGitSync(appId, { status: 'failed', error: err.message, attemptedCommit: gitCommit });
       }
       throw err;
     }
@@ -278,6 +279,9 @@ class DeployManager {
         // background sync when auto-update is on, otherwise mark the update
         // badge (markGitUpdateAvailable is a no-op while a fresh claim exists).
         const current = await queries.getAppGitSource(appId);
+        if (source.staged_commit && current?.auto_update && current.remote_commit === gitCommit) {
+          await queries.recordHeadCheck(appId, gitCommit, 'current');
+        }
         if (current && current.remote_commit && current.remote_commit !== gitCommit) {
           if (current.auto_update) {
             GitLifecycle.triggerBackgroundSync(appId);

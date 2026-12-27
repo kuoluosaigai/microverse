@@ -267,13 +267,14 @@ export const backupAppUrl = (id, includeEnv = true) => `/api/apps/${id}/backup?i
 /**
  * Restore an app from a backup zip (multipart field 'file'). Returns the new app.
  */
-export const restoreApp = async (file) => {
+export const restoreApp = async (file, { preview = false, sha256 } = {}) => {
   const form = new FormData()
   form.append('file', file)
   // Clear the instance's default JSON Content-Type so the browser sets
   // multipart/form-data WITH a boundary; a hand-set header omits the boundary
   // and multer rejects the body ("Multipart: Boundary not found").
-  const response = await api.post('/apps/restore', form, {
+  if (sha256) form.append('sha256', sha256)
+  const response = await api.post(preview ? '/apps/restore?preview=true' : '/apps/restore', form, {
     timeout: UPLOAD_TIMEOUT_MS,
     headers: { 'Content-Type': null }
   })

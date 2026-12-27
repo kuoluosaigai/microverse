@@ -339,3 +339,8 @@
 .release-trace li { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 .release-trace li span:first-child { margin-right: auto; }
 .release-trace li span:not(:first-child) { font: 12px var(--mono); }
+
+.app-row .sub.git-revision { text-transform: none; }
+.release-compare { width: 100%; table-layout: fixed; margin: 12px 0; font-size: 12px; }
+.release-compare td, .release-compare th { text-align: right; padding: 5px 2px; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.release-compare th:first-child { text-align: left; width: 34%; }

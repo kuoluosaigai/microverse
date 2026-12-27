@@ -357,7 +357,11 @@ This is opt-in for trusted hosted apps. Platform upgrades still use PM2 reloads.
 
 During observation the dashboard distinguishes the candidate serving requests from the confirmed commit. After a crash during drain, startup checks the directory, SHA, phase, worker and public port. Failed worker removal raises a separate cleanup issue and a first-failure notification. Retries start after 15 seconds and double up to 15 minutes. They verify the route, release generation and worker PID. If the PID changed, inspect PM2 and ports before a maintenance stop and start. Logs offer the active worker at connection time, gateway, blue or green. Reconnect after cutover to follow the new active worker.
 
-Every Git attempt has a release ID. Match live releases to the last 30 history entries, including phase durations, sampled host peaks and remaining space. The serving revision and last scheduled backup are displayed separately. After an interrupted rollback the platform keeps the original outcome and delivery ID while finishing cleanup.
+**Offline updates.** When stopped, an app can download and validate a revision and run necessary npm install and build steps. The dashboard shows this revision as staged (`staged_commit`). The last confirmed revision remains the rollback target through repeated downloads. Start successfully to confirm it or roll back before exporting. Scheduled ZIPs wait in the meantime. Earlier releases recorded as successful cannot be retroactively verified.
+
+**Recovery and duplicate pushes.** At startup and every 15 seconds the platform checks for interrupted blue/green recoveries. A new worker can reclaim an abandoned recovery. If neither version is healthy, inspect the app manually. Automatic updates resolve and pin the branch tip even with CI checks off. Duplicate pushes skip deployment, an unavailable remote is retried, and a manual pull can still retry a revision.
+
+Every Git attempt has a release ID. Select two history rows to compare durations, memory peaks and disk usage changes. Match live releases to the last 30 history entries, including phase durations, sampled host peaks and remaining space. The serving revision and last scheduled backup are displayed separately. After an interrupted rollback the platform keeps the original outcome and delivery ID while finishing cleanup.
 
 A failed automatic deployment pauses updates. History, notification and quarantine use the attempted revision, even if a push event arrived late. Once re-enabled, automation skips the last rejected commit and can deploy a new head. Confirm a manual pull in Git to retry the current branch head. Capacity and cleanup failures do not quarantine a commit.
 
@@ -376,6 +380,14 @@ Routes are cached for two seconds per gateway epoch and generation. Only transie
 
 - Configured notifications use a separate SQLite queue beside the platform database. Backoff is 15 seconds, 1 minute, 5 minutes and 15 minutes, with five attempts total. Deduplicate using `Idempotency-Key`. The dashboard lists ten recent events. Changing the destination cancels outstanding retries for the previous URL.
 - Volumes are checked every five minutes. `DISK_WARN_MB=1024` sets the minimum free MiB. When configured, `UPDATE_NOTIFY_URL` receives `disk_low`, `disk_unavailable` and `disk_recovered` transitions with a volume label, free space and threshold. Checks run on restart and before retrying delivery. Once space recovers, pending alarms are cancelled. A recovery event is sent only for an acknowledged alarm. Low space never triggers automatic removal of app data.
+
+### Verify archives and run a recovery drill
+
+- Under the dashboard issues list, select **Run a recovery drill** to check metadata and the optional full recovery bundle in temporary storage. Allow space for a copy. The drill never replaces the active database or starts apps.
+- Local snapshots are inspected every 15 minutes even without a mirror. The latest image gets SHA-256 and SQLite checks every six hours and before drills. The scheduler attempts a fresh snapshot on local damage and reports replacements. If both copies fail verification, investigate and restore from independent backups.
+- Each new local snapshot gets a matching `data/snapshot-references/<snapshot filename>.json` file, rotated with the image. Keep a separate trusted copy of each reference and pass it as the last `restore-db` argument. Older snapshots without a trusted reference cannot be verified retrospectively.
+- Scheduled ZIPs have independent size, digest and revision records in SQLite. The scheduler inspects the latest file every 15 minutes and hashes it on change and at least every six hours. If damaged it attempts a replacement, reporting outstanding issues while deployment or storage blocks it. Retained records survive app deletion for restore checks. A fresh archive replaces legacy archives without verification records on the next eligible run.
+- The dashboard uploads the ZIP for a temporary inspection, shows its revision and verification status, and uploads it again after confirmation with the expected digest. Known mismatches are rejected. Confirm the origin of external archives independently. Protect snapshots and ZIPs with separate encryption and off-host copies.
 
 ### Restore on a fresh host
 
@@ -411,6 +423,8 @@ npm run recovery -- restore-sealed /backups/mv.mvbackup /private/mv-restored /pr
 `seal` uses AES-256-GCM and requires a filesystem supporting hard links. Existing destinations are never overwritten. Protect or remove the original plaintext after verification. Allow temporary space for decryption and extraction. Contents are authenticated before extraction. For monthly drills, point `SNAPSHOT_RECOVERY_BUNDLE` at the encrypted file and `SNAPSHOT_RECOVERY_KEY_FILE` at a separate key file (absolute paths, Unix mode 600 for the key). The service account needs read access. Protect routine SQLite snapshots and app ZIPs separately.
 
 ### Release rehearsal
+
+The rehearsal also stops a second process during observation recovery and checks that two offline updates preserve the last healthy rollback target.
 
 Run `npm run rehearse:releases -- ../kuoluosaigai` with a trusted checkout, Git, Chromium (`npx playwright install chromium`) and network access for dependencies. A temporary Git clone, private PM2 daemon and SQLite database exercise two-browser chat across cutover, WebSocket 1012 and reconnection, rejection of a 503 candidate, public availability, local rollback, queued ZIP contents and SHA, rollback after lost readiness, timed static recovery and pause notifications. **Release rehearsal** runs separately from main verification on GitHub Actions each Sunday at 20:17 UTC and supports manual dispatch.
 

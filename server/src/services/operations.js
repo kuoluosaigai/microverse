@@ -126,7 +126,7 @@ async function report(now = Date.now()) {
   if (!deliveries || deliveries.some(row => row.state === 'failed')) {
     items.push({ code: 'delivery_error', action: 'storage' });
   }
-  if (last?.outcome === 'failed' || last?.outcome === 'rotation' || last?.restoreFailed ||
+  if (last?.localError || last?.outcome === 'failed' || last?.outcome === 'rotation' || last?.restoreFailed ||
       (last?.savedAt && (!snapshots?.length || now - last.savedAt > deployment.snapshotHours * 3600000 + 1800000))) {
     items.push({ code: 'snapshot_failed', action: 'storage' });
   }
@@ -146,12 +146,13 @@ async function report(now = Date.now()) {
   // Select only classifications and timestamps. Do not return logs, paths,
   // Git URLs, webhook secrets or raw error messages in the dashboard feed.
   const rows = await dbAll(`SELECT a.id, a.name, a.status, unixepoch(a.created_at)*1000 AS created,
-    g.last_status, g.pending_restart, u.outcome, j.status AS job, b.saved_at, b.outcome AS backup,
+    g.last_status, g.pending_restart, u.outcome, j.status AS job, b.saved_at, b.outcome AS backup, z.damaged,
     p.ts, p.misses, h.checked_at, h.ok
     FROM apps a LEFT JOIN app_git_source g ON a.id=g.app_id
     LEFT JOIN app_update_status u ON a.id=u.app_id
     LEFT JOIN app_deploy_job j ON a.id=j.app_id
     LEFT JOIN scheduled_backup_status b ON a.id=b.app_id
+    LEFT JOIN archive_checks z ON z.app_id=b.app_id AND z.saved_at=b.saved_at
     LEFT JOIN process_observation p ON a.id=p.app_id
     LEFT JOIN http_observation h ON a.id=h.app_id ORDER BY a.name`);
   const cutoff = now - deployment.metricsIntervalMs * 3;
@@ -165,7 +166,8 @@ async function report(now = Date.now()) {
     else if (row.pending_restart && row.last_status !== 'updating') add('restart', 'git');
     else if (row.last_status === 'failed' || row.job === 'failed') add('deploy_failed', 'history');
     if (deployment.backupDir) {
-      if (['failed', 'capacity', 'rotation'].includes(row.backup)) add('backup_' + row.backup, 'backup');
+      if (row.damaged || row.backup === 'integrity') add('backup_integrity', 'backup');
+      else if (['failed', 'capacity', 'rotation'].includes(row.backup)) add('backup_' + row.backup, 'backup');
       else if (now - (row.saved_at ?? row.created) > deployment.backupHours * 3600000 + 1800000) {
         add('backup_overdue', 'backup');
       }
@@ -173,6 +175,8 @@ async function report(now = Date.now()) {
   }
   return { items, disks, releases, deliveries: deliveries || [], snapshots: {
     count: snapshots?.length ?? null, keep: deployment.snapshotKeep, hours: deployment.snapshotHours,
+    localCheckedAt: last?.localCheckedAt, localRepairedAt: last?.localRepairedAt,
+    localRepairs: last?.localRepairs || 0,
     savedAt: last?.savedAt, mirroredAt: deployment.snapshotMirror ? last?.mirroredAt : undefined,
     mirrorCheckedAt: deployment.snapshotMirror ? last?.mirrorCheckedAt : undefined,
     repairedAt: deployment.snapshotMirror ? last?.repairedAt : undefined, repairs: last?.repairCount || 0,

@@ -1,3 +1,4 @@
+import { runRecoveryDrill } from '../api/system'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -48,8 +49,9 @@ export default function ReleaseStatus({ report, onDialog }) {
             <code className={'slot-' + row.color}>{row.color} · {serving?.slice(0, 8) || '—'}</code></span>
           {other && other !== serving && <span>{t(changed || ['draining', 'healthy'].includes(phase)
             ? 'release.previous' : 'release.candidate')} <code>{other.slice(0, 8)}</code></span>}
+          {row.staged && <span>{t('release.staged')} <code>{row.staged.slice(0, 8)}</code></span>}
           {row.archiveRevision && <span title={new Date(row.archiveAt).toLocaleString()}>
-            {t('release.lastArchive')} <code>{row.archiveRevision.slice(0, 8)}</code>
+            {t('release.lastArchive')} {row.archiveCheckedAt && t('scheduled.verified')} <code>{row.archiveRevision.slice(0, 8)}</code>
           </span>}
           {row.connections != null && <span>{t('release.connections', { active: row.connections, old: row.remaining })}</span>}
         </div>
@@ -80,26 +82,40 @@ export function ReleaseTimeline({ trace, now }) {
         <li key={index}>
           <span>{t(['release.' + step.name, 'appCard.deploy.step.' + step.name])}</span>
           <span>{(Math.max(0, (step.end || now) - step.at) / 1000).toFixed(1)} s</span>
-          <span>{step.cpu != null && 'CPU ' + step.cpu + '% · '}{step.memoryMb ?? '—'} MiB</span>
-          {step.freeDiskMb != null && <span>{t('release.freeAfter', step)}</span>}
+          <span>{step.cpu != null && 'CPU ' + step.cpu + '% · '}{step.memoryMb ?? '—'}&nbsp;MiB</span>
+          {step.freeDiskMb != null && <span>{t('release.freeAfter', { ...step, freeMemoryMb: step.freeMemoryMb ?? '—' })}</span>}
         </li>
       ))}</ol>
     </details>
   </>
 }
 
-export function ContinuityStatus({ report }) {
+export function ContinuityStatus({ report, onRefresh }) {
+  const [drill, setDrill] = useState(null)
+  async function run() {
+    setDrill('checking')
+    try {
+      await runRecoveryDrill()
+      setDrill('passed')
+    } catch (error) {
+      setDrill(error.response?.status === 409 ? 'busy' : 'drillError')
+    } finally { onRefresh?.() }
+  }
   const { t } = useTranslation()
   const data = report.snapshots
   const when = time => time ? new Date(time).toLocaleString() : '—'
   return <>
     {data.hours && <div className="disk-summary">
       <span>{t('release.local', { hours: data.hours })} · {when(data.savedAt)}</span>
+      {data.localCheckedAt && <span>{t('release.localCheck')} · {when(data.localCheckedAt)}</span>}
+      {data.localRepairedAt && <span>{t('release.localRepair', { n: data.localRepairs })} · {when(data.localRepairedAt)}</span>}
       {data.mirror && <span>{t('issues.mirror')} · {when(data.mirroredAt)}</span>}
       <span>{t('release.verified')} · {when(data.verifiedAt)}</span>
       {data.verifiedSavedAt && <span>{t('release.restoredSnapshot')} · {when(data.verifiedSavedAt)}</span>}
       {data.mirror && <span>{t('release.inspection', { n: data.repairs || 0 })} · {when(data.mirrorCheckedAt)}</span>}
       {data.restores != null && <span>{t('release.restoreCounts', data)}</span>}
+      <button type="button" className="text-link" disabled={drill === 'checking'} onClick={run}>{t('release.drill')}</button>
+      {drill && <span role="status">{t('release.' + drill)}</span>}
       {data.bundleAt && <span>{t('release.bundle')} · {when(data.bundleAt)}</span>}
     </div>}
     {!!report.deliveries?.length && <div className="delivery-log">

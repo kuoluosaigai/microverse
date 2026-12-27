@@ -107,12 +107,12 @@ async function unpack(input, dir) {
 }
 
 class BackupManager {
-  static async createBackup(app, { includeEnv = true } = {}) {
+  static async createBackup(app, { includeEnv = true, savedAt } = {}) {
     const [env, git, routes] = await Promise.all([
       queries.getAppEnv(app.id), queries.getAppGitSource(app.id), queries.listProxyRoutes()
     ]);
     const manifest = {
-      version: 1,
+      version: 1, savedAt,
       revision: app.revision ?? git?.deployed_commit ?? null,
       name: app.name,
       deploy_type: app.deploy_type,
@@ -148,7 +148,7 @@ class BackupManager {
       fits: compressed < restoreLimit && stats.extracted <= extractLimit };
   }
 
-  static async restoreBackup(input) {
+  static async restoreBackup(input, { preview = false, originalName, expected } = {}) {
     const root = pathHelper.getAppsDir();
     await fs.promises.mkdir(root, { recursive: true });
     const tmp = await fs.promises.mkdtemp(path.join(root, '.restore-'));
@@ -162,6 +162,8 @@ class BackupManager {
       } catch (err) {
         throw new Error('Invalid backup file: ' + err.message);
       }
+      const archive = await require('./archive-integrity').identify(input, originalName, manifest, expected);
+      if (preview) return archive;
       const target = pathHelper.getAppDir(manifest.name);
       if (fs.existsSync(target) && (fs.lstatSync(target).isSymbolicLink() || (await fs.promises.readdir(target)).length)) {
         throw new Error('App directory already exists and is not empty');
@@ -184,7 +186,7 @@ class BackupManager {
           await AppManager.setAppEnv(app.id, entries);
         }
         if (health.path) await queries.setHealth(app.id, health.path, health.codes);
-        return { ...await queries.getAppById(app.id), checklist: checklist(manifest.checklist) };
+        return { ...await queries.getAppById(app.id), archive, checklist: checklist(manifest.checklist) };
       } catch (err) {
         for (const file of moved) await fs.promises.rm(file, { recursive: true, force: true }).catch(() => {});
         await queries.deleteApp(app.id);

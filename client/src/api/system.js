@@ -12,3 +12,6 @@ export const startSystemUpdate = async () => {
 export const getUpdateStatus = async () => (await api.get('/system/update/status')).data.data
 
 export const getIssues = async signal => (await api.get('/system/issues', { signal })).data.data
+
+export const runRecoveryDrill = async () =>
+  (await api.post('/system/recovery/drill', {}, { timeout: 600000 })).data.data

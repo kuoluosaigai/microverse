@@ -35,11 +35,13 @@ async function preview(app, dir, sha) {
 }
 
 async function summary() {
-  const rows = await dbAll(`SELECT a.id, a.name, a.path, a.status, g.deployed_commit AS confirmed,
+  const rows = await dbAll(`SELECT a.id, a.name, a.path, a.status, g.deployed_commit AS confirmed, g.staged_commit AS staged,
     r.release_id AS releaseId, r.base_sha AS previous, r.target_sha AS candidate, r.phase, r.started, r.deadline, r.finished,
-    b.revision AS archiveRevision, b.saved_at AS archiveAt, r.peak_cpu AS peakCpu, r.peak_memory AS peakMemory, s.port, r.trace, c.attempts AS cleanupAttempts, c.retry_at AS retryAt
+    CASE WHEN IFNULL(z.damaged,0)=0 THEN b.revision END AS archiveRevision,
+    z.checked_at AS archiveCheckedAt, b.saved_at AS archiveAt, r.peak_cpu AS peakCpu, r.peak_memory AS peakMemory, s.port, r.trace, c.attempts AS cleanupAttempts, c.retry_at AS retryAt
     FROM apps a JOIN app_git_source g ON g.app_id=a.id
     LEFT JOIN scheduled_backup_status b ON b.app_id=a.id
+    LEFT JOIN archive_checks z ON z.app_id=b.app_id AND z.saved_at=b.saved_at
     LEFT JOIN release_progress r ON r.app_id=a.id
     LEFT JOIN release_cleanup c ON c.app_id=a.id
     LEFT JOIN release_slots s ON s.app_id=a.id AND s.path=a.path WHERE a.blue_green=1 ORDER BY a.name`);

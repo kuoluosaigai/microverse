@@ -346,3 +346,14 @@ CREATE TRIGGER IF NOT EXISTS clear_rebound_revision AFTER UPDATE OF url,branch O
 WHEN OLD.url<>NEW.url OR OLD.branch<>NEW.branch BEGIN
   DELETE FROM rejected_revisions WHERE app_id=NEW.app_id;
 END;
+
+-- A deleted app can still be restored from its ZIP. Keep the expected
+-- contents independently of both the file and the active app row.
+CREATE TABLE IF NOT EXISTS archive_checks (
+  app_id INTEGER NOT NULL, name TEXT NOT NULL, saved_at INTEGER NOT NULL,
+  revision TEXT, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, checked_at INTEGER,
+  changed REAL, damaged INTEGER DEFAULT 0, repaired_at INTEGER,
+  PRIMARY KEY(app_id,saved_at)
+);
+CREATE INDEX IF NOT EXISTS archive_time ON archive_checks(saved_at);
+CREATE INDEX IF NOT EXISTS archive_digest ON archive_checks(sha256);

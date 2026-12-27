@@ -90,7 +90,7 @@ paths:
       description: |
         Returns items with code, action, optional appId/name or volume, disks with freeMb and thresholdMb, and checkedAt in epoch milliseconds.
         releases lists blue/green apps by releaseId, color, phase, confirmed/previous/candidate SHA,
-        last scheduled archiveRevision and archiveAt when available, started, deadline, finished,
+        staged SHA when awaiting startup, last scheduled archiveRevision, archiveCheckedAt and archiveAt when available, started, deadline, finished,
         connection counts, sampled peakCpu and peakMemory, and gateway counters including maxLookupMs and maxConnectMs when available.
         On a failed retirement, cleanup_pending includes an appId. Its release has cleanupAttempts and retryAt.
         Optional trace.capacity estimates free diskMb, memoryMb, checkoutMb and workerMb in MiB with partial, warning
@@ -98,13 +98,24 @@ paths:
         trace.diskDropMb records this attempt. trace.stages gives name, at, end, cpu (percent), memoryMb,
         freeDiskMb and freeMemoryMb for host samples.
         snapshots includes count, keep, hours, savedAt, mirroredAt, verifiedAt, optional bundleAt,
-        verifiedSavedAt (snapshot used in the last successful drill), mirrorCheckedAt, repairedAt, repairs, restores and restoreFailures.
+        localCheckedAt, localRepairedAt, localRepairs, verifiedSavedAt (snapshot used in the last successful drill), mirrorCheckedAt, repairedAt, repairs, restores and restoreFailures.
         deliveries contains up to ten sanitized events with app or volume, state, attempts, updated and due timestamps.
         All timestamps above use epoch milliseconds. Optional fields may be omitted when no measurement exists.
       security: [{ sessionAuth: [] }]
       responses:
         '200': { description: Operational summary, content: { application/json: { schema: { type: object } } } }
         '401': { description: Not authenticated }
+  /system/recovery/drill:
+    post:
+      tags: [System]
+      operationId: runRecoveryDrill
+      summary: Verify snapshot recovery in temporary storage without starting applications
+      security: [{ sessionAuth: [] }]
+      responses:
+        '200': { description: Verified metadata and optional configured bundle. Returns verifiedAt and verifiedSavedAt. }
+        '401': { description: Not authenticated }
+        '409': { description: Backup or update in progress }
+        '500': { description: Recovery drill failed }
   /system/version:
     get:
       tags: [System]
@@ -736,7 +747,7 @@ paths:
         Same async contract as `POST /apps/{id}/start` (spec decision 7): the minutes-long
         fetch / reset / npm install / npm run build / restart chain runs detached; the 202 only
         says the deploy job was claimed. The outcome is read afterwards from the app object's
-        `git` summary (`last_status` `updating` → `success`/`failed`, `deployed_commit`) and the
+        `git` summary (`last_status` `updating` → `success`/`staged`/`failed`, `deployed_commit`) and the
         `deploy` job summary — NOT from this response. Rollback semantics are unchanged and live
         inside the job: a fetch or build failure rolls the worktree back to the previous HEAD (a
         restart-only failure keeps the new commit); if a webhook sync won the working-tree claim
@@ -800,6 +811,7 @@ paths:
       operationId: getDeploymentHistory
       summary: List the most recent 30 launches and Git syncs with status and revision
       description: |
+        A staged Git entry represents a download awaiting startup validation.
         Entries may include durationMs, peakCpu (percent), peakMemory (bytes) and backupAt (epoch ms of
         the latest retained scheduled ZIP for the revision). Git attempts may include releaseId. Blue/green
         entries also expose phase and trace using the same format as GET /system/issues.
@@ -816,7 +828,7 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer } }
       responses:
-        '200': { description: "enabled, intervalHours, keep and optional outcome, attemptedAt, lastSuccess (epoch ms), bytes, revision" }
+        '200': { description: "enabled, intervalHours, keep and optional outcome, attemptedAt, lastSuccess (epoch ms), bytes, revision, checkedAt, repairedAt, damaged" }
         '404': { description: App not found }
   /apps/{id}/backup-size:
     get:
@@ -857,7 +869,9 @@ paths:
     post:
       tags: [Applications]
       operationId: restoreApp
-      summary: Restore an app from a backup zip
+      summary: Inspect or restore a ZIP and reject substitutions of known archives
+      parameters:
+        - { name: preview, in: query, required: false, schema: { type: boolean, default: false } }
       requestBody:
         required: true
         content:
@@ -866,9 +880,12 @@ paths:
               type: object
               properties:
                 file: { type: string, format: binary }
+                sha256: { type: string, description: Expected digest returned by the preview call }
       responses:
+        '200':
+          description: Preview only. Returns name, revision, savedAt, verified and sha256 without creating an application.
         '201':
-          description: App restored (status stopped) — returns the raw `apps` row, NOT the enriched App shape (no `git`/`deploy`/`metrics` keys; a restored app is unbound anyway)
+          description: Stopped app with checklist and archive verification metadata
           content:
             application/json:
               schema:
@@ -1201,12 +1218,13 @@ components:
         pending_restart: { type: string, description: Candidate during observation or unresolved activation after a failed restart. }
         releasePhase: { type: string, description: Last known blue/green release phase. }
         cleanupAttempts: { type: integer, minimum: 1 }
+        staged_commit: { type: string, description: Downloaded revision awaiting startup validation. }
         deployed_commit: { type: string, nullable: true, example: "3f2a9c1..." }
         remote_commit: { type: string, nullable: true, example: "9b1e0d4..." }
         synced_at: { type: string, nullable: true, example: "2026-07-12 03:26:23" }
         last_status:
           type: string
-          enum: [idle, updating, success, failed, update_available]
+          enum: [idle, updating, staged, success, failed, update_available]
           example: "success"
         last_error: { type: string, nullable: true }
     AppGitSource:
@@ -1233,12 +1251,13 @@ components:
             workflow: { type: string }
         webhookUrl: { type: string, example: "https://apps.example.com/api/webhooks/github/7" }
         webhookSecret: { type: string, example: "0123456789abcdef..." }
+        stagedCommit: { type: string, description: Downloaded revision awaiting startup validation. }
         deployedCommit: { type: string, nullable: true }
         remoteCommit: { type: string, nullable: true }
         syncedAt: { type: string, nullable: true }
         lastStatus:
           type: string
-          enum: [idle, updating, success, failed, update_available]
+          enum: [idle, updating, staged, success, failed, update_available]
           example: "success"
         lastError: { type: string, nullable: true }
     GitBindInput:

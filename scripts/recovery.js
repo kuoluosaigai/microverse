@@ -151,7 +151,7 @@ async function restore(source, dest, databaseOnly = false, expected) {
         await query("UPDATE apps SET path=?,status='stopped',port=NULL WHERE id=?", [dir, app.id]);
       }
       const columns = (await query('PRAGMA table_info(app_git_source)')).map(c => c.name);
-      const clear = ['promote_path', 'pending_restart', ...(databaseOnly ? ['previous_commit', 'deployed_commit'] : [])]
+      const clear = ['promote_path', 'pending_restart', ...(databaseOnly ? ['previous_commit', 'deployed_commit', 'staged_commit'] : [])]
         .filter(c => columns.includes(c)).map(c => ', ' + c + '=NULL').join('');
       await query("UPDATE app_git_source SET auto_update=0,last_status='idle',sync_started_at=NULL,last_error=NULL" + clear);
       await query('COMMIT');

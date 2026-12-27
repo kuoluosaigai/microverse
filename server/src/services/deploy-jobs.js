@@ -98,6 +98,7 @@ class DeployJobs {
    * @returns {boolean}
    */
   static isLive(job, now = Date.now()) {
+    if (job?.recovery_pid != null) return true;
     if (!job || TERMINAL_STATUSES.has(job.status)) return false;
     if (!job.started_at) return false;
     const startedMs = new Date(`${job.started_at}Z`).getTime();
@@ -248,51 +249,36 @@ class DeployJobs {
    * Boot-time convergence: a worker that died mid-deploy (crash, or the
    * platform's own `pm2 reload`) leaves its app_deploy_job row 'running'
    * forever — the ONLY remedy is this pass, run once from server.js after the
-   * DB is ready (boot-only by design: no timer, no periodic sweeper).
-   *
-   * Every row in listNonTerminalDeployJobs() that is NOT live by isLive()'s
-   * reasoning (dead owner pid, or past the stale window) becomes 'failed'
-   * with the fixed interruption message; live rows — another cluster worker's
-   * in-flight deploy — are left exactly alone.
-   *
-   * WHY it must bypass finish(): finish() fences on process.pid (see its
-   * OWN-PROCESS ONLY note), and this runs in a process that by definition is
-   * NOT the owner of an orphaned row — routing through it would silently
-   * change ZERO rows (fence mismatch is designed to be quiet). Each row
-   * self-certifies the terminal write with the pid stored IN the row:
-   * queries.finishDeployJob(appId, { ..., pid: row.pid }). This is the only
-   * exception to the own-pid rule; it weakens nothing, because rows whose
-   * owner is still live are skipped above and never reach the write.
-   *
-   * Idempotent: converged rows turn terminal, so a later boot (every cluster
-   * worker runs this) lists and changes nothing.
+   * DB is ready. The leader also retries abandoned recovery leases. A
+   * periodic pass never steals a long-running job from a live worker.
    *
    * @param {{ now?: number, isPidAlive?: (pid: number) => boolean }} [options]
    *   test seams only — production takes the defaults (Date.now and the class
    *   pid probe).
    * @returns {Promise<{ converged: number }>} rows actually terminated
    */
-  static async reconcileOnBoot({ now = Date.now(), isPidAlive, onInterrupted } = {}) {
-    // isLive() consults `this.isPidAlive`; when a probe is injected, hand it
-    // a `this` that only provides the injected one — reusing the full
-    // status/started_at/staleness reasoning instead of re-deriving it.
-    const liveOwner = typeof isPidAlive === 'function' ? { isPidAlive } : this;
-    const rows = await queries.listNonTerminalDeployJobs();
+  static async reconcileOnBoot({ now = Date.now(), isPidAlive, onInterrupted, periodic = false } = {}) {
+    const owner = isPidAlive ? { isPidAlive } : this;
     let converged = 0;
-    for (const row of rows) {
-      if (this.isLive.call(liveOwner, row, now)) continue;
-      const result = await queries.finishDeployJob(row.app_id, {
-        status: 'failed',
-        message: INTERRUPTED_MESSAGE,
-        pid: row.pid
-      });
-      // Count only rows we really flipped: one lost to a mid-loop app delete
-      // or a fresh claim is not a convergence.
-      if (result && result.changes > 0) {
-        converged += 1;
-        if (onInterrupted && !liveOwner.isPidAlive(row.pid)) {
-          try { await onInterrupted(row); }
-          catch (error) { console.warn('[release] Interrupted job cleanup failed', row.app_id, error.message); }
+    for (const row of await queries.listNonTerminalDeployJobs()) {
+      if (this.isLive.call(owner, row, now)) continue;
+      const dead = !owner.isPidAlive(row.pid);
+      if (periodic && !dead) continue;
+      const result = await queries.interruptJob(row, INTERRUPTED_MESSAGE, !!onInterrupted && dead);
+      if (result.changes) converged++;
+    }
+    if (onInterrupted) {
+      for (const row of await queries.pendingRecoveries()) {
+        if (row.recovery_pid && owner.isPidAlive(row.recovery_pid)) continue;
+        if (!(await queries.ownRecovery(row, process.pid)).changes) continue;
+        let next = 0;
+        try {
+          await onInterrupted(row);
+          next = null;
+        } catch (error) {
+          console.warn('[release] Interrupted job cleanup failed', row.app_id, error.message);
+        } finally {
+          await queries.ownRecovery({ ...row, recovery_pid: process.pid }, next);
         }
       }
     }

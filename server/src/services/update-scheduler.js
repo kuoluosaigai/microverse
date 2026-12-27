@@ -10,7 +10,7 @@ const settings = config.automation;
 // Automatic pulls participate in the same cross-worker exclusion as manual
 // deploys. Check Actions outside the lock, then revalidate the binding and
 // pin the exact approved commit before touching the checkout.
-async function syncApp(id, webhook = false) {
+async function syncApp(id) {
   const app = await queries.getAppById(id);
   const source = await queries.getAppGitSource(id);
   if (!app || !source?.auto_update) return;
@@ -18,18 +18,21 @@ async function syncApp(id, webhook = false) {
   if (!policy.inWindow()) return record('outside_window', true);
   if (Update.isUpdateRunning()) return record('busy', true);
 
+  // A delayed push is a wake-up signal. Pin the actual branch tip even
+  // without CI, and skip duplicate deliveries before claiming a release.
   let sha;
-  const rejected = await queries.rejectedRevision(id);
-  if (!webhook || settings.appCI || rejected) {
-    try { sha = await Git.remoteHead(source); }
-    catch { return record('unreachable', true); }
-    if (!sha) return record('unreachable', true);
-    if (rejected?.revision === sha) return record('quarantined');
-    if (sha === source.deployed_commit && !source.pending_restart) return record('current');
-    if (settings.appCI) {
-      const result = await policy.checkActions(source.url, source.branch, sha);
-      if (result !== 'passed') return record(result, true);
-    }
+  try { sha = await Git.remoteHead(source); }
+  catch { return record('unreachable', true); }
+  if (!sha) return record('unreachable', true);
+  if (!(await queries.observeHead(id, source, sha)).changes) return record('queued', true);
+  const done = outcome => queries.recordHeadCheck(id, sha, outcome);
+  const unchanged = binding => !binding.pending_restart &&
+    sha === (binding.staged_commit || binding.deployed_commit);
+  if ((await queries.rejectedRevision(id))?.revision === sha) return done('quarantined');
+  if (unchanged(source)) return done(source.staged_commit ? 'staged' : 'current');
+  if (settings.appCI) {
+    const result = await policy.checkActions(source.url, source.branch, sha);
+    if (result !== 'passed') return record(result, true);
   }
   const claim = await Jobs.claim(app, Jobs.KINDS.PULL);
   if (!claim.ok) return record('busy', true);
@@ -38,8 +41,9 @@ async function syncApp(id, webhook = false) {
     const current = await queries.getAppGitSource(id);
     if (!current?.auto_update || current.url !== source.url || current.branch !== source.branch) return;
     if (Update.isUpdateRunning() || !policy.inWindow()) return await record('busy', true);
-    // For polled updates keep remote_commit in sync even without a webhook.
-    if (sha && current.remote_commit === source.remote_commit) await queries.setGitRemoteCommit(id, sha);
+    if (current.remote_commit !== sha) return await record('queued', true);
+    if (unchanged(current)) return await done(current.staged_commit ? 'staged' : 'current');
+    if ((await queries.rejectedRevision(id))?.revision === sha) return await done('quarantined');
     const result = await Git.sync(app, {
       reason: 'webhook', expectedSha: sha, logFile: claim.job.log_path,
       onStep: step => Jobs.advance(id, step).catch(() => {})
@@ -56,9 +60,7 @@ async function syncApp(id, webhook = false) {
         status: 'failed', step: result.step || 'git', deliveryId: binding?.release_id });
       return;
     }
-    const latest = await queries.getAppGitSource(id);
-    const pending = !!latest?.remote_commit && latest.remote_commit !== result.deployedCommit;
-    await record(pending ? 'queued' : 'current', pending);
+    await done(result.stagedCommit ? 'staged' : 'current');
   } catch (error) {
     terminal = { ok: false, message: error.message };
     throw error;

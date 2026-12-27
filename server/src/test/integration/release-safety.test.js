@@ -96,6 +96,15 @@ for (const oldHealthy of [true, false]) {
     const deleted = [];
     t.mock.method(PM, 'getAllProcessStatus', async () => [{ name: app.name + '.green' }, { name: app.name + '.blue' }]);
     t.mock.method(PM, 'deleteProcess', async name => deleted.push(name));
+    // A stale task may share a worker PID with a newer release. It must
+    // not change the route or retire either process.
+    const { job_token } = await progress.current(id);
+    await dbRun("UPDATE release_progress SET job_token='different' WHERE app_id=?", [id]);
+    await BG.recoverInterrupted(job);
+    assert.equal((await progress.current(id)).phase, 'observing');
+    assert.deepEqual(deleted, []);
+    assert.equal((await queries.getAppGitSource(id)).pending_restart, sha);
+    await dbRun('UPDATE release_progress SET job_token=? WHERE app_id=?', [job_token, id]);
     await BG.recoverInterrupted(job);
     const binding = await queries.getAppGitSource(id);
     assert.equal(binding.auto_update, 0);
@@ -332,4 +341,26 @@ test('install and build headroom is checked again and stored with the right rele
   assert.equal(latest.trace.capacity.stoppedAfter, 'build');
   assert.equal(latest.trace.stages.at(-1).freeDiskMb, 100);
   assert.equal(await queries.rejectedRevision(id), undefined);
+});
+
+test('a failed recovery callback is retried once under a durable job lease', async t => {
+  const jobs = require('../../services/deploy-jobs');
+  const { id } = await fixture(t, 'recovery-lease');
+  const claim = () => queries.claimDeployJob({ appId: id, kind: 'pull', pid: 777777, staleMs: 30000 });
+  await claim();
+  let attempts = 0;
+  const tick = () => jobs.reconcileOnBoot({ periodic: true, isPidAlive: pid => pid === process.pid,
+    onInterrupted: async () => {
+      attempts++;
+      assert.equal(await claim(), false);
+      if (attempts === 1) throw Error('temporary outage');
+    } });
+  await tick();
+  assert.equal((await queries.getDeployJob(id)).recovery_pid, 0);
+  await Promise.all([tick(), tick()]);
+  await tick();
+  assert.equal(attempts, 2);
+  assert.equal((await queries.getDeployJob(id)).recovery_pid, null);
+  assert.equal(await claim(), true);
+  await queries.finishDeployJob(id, { pid: 777777, status: 'failed' });
 });

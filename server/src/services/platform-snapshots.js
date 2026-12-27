@@ -8,6 +8,13 @@ const { publish, read } = require('../utils/atomic-json');
 const { digest, inventoryDigest: inventory, verifyImage, withDatabase, verifyDatabase, listSnapshots, prune, mirror, mirrorTarget } = require('./snapshots');
 
 const statusFile = dir => path.join(path.dirname(dir), 'snapshot-status.json');
+const references = dir => path.join(path.dirname(dir), 'snapshot-references');
+const referenceFile = (dir, name) => path.join(references(dir), name + '.json');
+async function remember(dir, image, checkedAt) {
+  await fs.mkdir(references(dir), { recursive: true, mode: 0o700 });
+  await publish(referenceFile(dir, image.name), { savedAt: image.savedAt, image, checkedAt });
+}
+
 const copyDatabase = (source, dest) => withDatabase(source, query => query('VACUUM INTO ?', [dest]));
 const filename = time => new Date(time).toISOString().replace(/[:.]/g, '-') + '.sqlite';
 const month = time => new Date(time).toISOString().slice(0, 7);
@@ -44,13 +51,25 @@ async function replicate(dir, name, status, now, options) {
     status.mirrorError = false;
   }
   status.outcome = 'success';
-  try { await prune(dir, options.snapshotKeep, name); }
+  try {
+    await prune(dir, options.snapshotKeep, name);
+    const retained = new Set(await listSnapshots(dir));
+    for (const entry of await fs.readdir(references(dir))) {
+      if (/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.sqlite\.json$/.test(entry) &&
+          !retained.has(entry.slice(0, -5))) await fs.unlink(path.join(references(dir), entry));
+    }
+  }
   catch { status.outcome = 'rotation'; }
 }
 
 async function create(dir, source, { now = Date.now(), copy = copyDatabase, options = deployment } = {}) {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const release = await lock(dir);
+  try { return await createLocked(dir, source, now, copy, options); }
+  finally { await release(); }
+}
+
+async function createLocked(dir, source, now, copy, options, damaged) {
   let staging;
   try {
     const status = (await read(statusFile(dir))) || {};
@@ -70,14 +89,23 @@ async function create(dir, source, { now = Date.now(), copy = copyDatabase, opti
       const image = { name, savedAt: now, bytes: (await fs.stat(temp)).size,
         sha256: await digest(temp), inventory: await inventory(temp) };
       await fs.rename(temp, file);
+      await remember(dir, image, now);
+      if (damaged && damaged !== name) {
+        // Replace a corrupt image only after a new, independently checked
+        // snapshot has been published. Keep the older good retention slot.
+        await fs.rm(path.join(dir, damaged), { force: true });
+        status.localRepairs = (status.localRepairs || 0) + 1;
+        status.localRepairedAt = now;
+      }
+      status.localError = false;
+      status.localCheckedAt = now;
       status.savedAt = now;
       status.image = image;
       await replicate(dir, name, status, now, options);
       return { file, rotationFailed: status.outcome === 'rotation' };
     } finally { await publish(statusFile(dir), status); }
   } finally {
-    try { if (staging) await fs.rm(staging, { recursive: true, force: true }); }
-    finally { await release(); }
+    if (staging) await fs.rm(staging, { recursive: true, force: true });
   }
 }
 
@@ -145,25 +173,51 @@ async function checkReplica(dir, status, options, now, drill) {
   await publish(statusFile(dir), status);
 }
 
-async function run(dir, source = database.path, now = Date.now(), options = deployment) {
+// A monthly restore is not a substitute for checking the local image.
+async function checkLocal(dir, status, source, now, options, force) {
+  const name = filename(status.savedAt);
+  const local = path.join(dir, name);
+  const deep = force || status.localError || !status.localCheckedAt ||
+    now - status.localCheckedAt >= 6 * 3600000;
+  try {
+    const stat = await fs.lstat(local);
+    if (!stat.isFile() || status.image?.name !== name || status.image.savedAt !== status.savedAt ||
+        stat.size !== status.image.bytes) throw Error('Snapshot metadata mismatch');
+    if (!deep) return status;
+    await verifyImage(local, status.image);
+  } catch {
+    status.localError = true;
+    status.localFaultAt = now;
+    await publish(statusFile(dir), status);
+    await createLocked(dir, source, now, copyDatabase, options, name);
+    return read(statusFile(dir));
+  }
+  await remember(dir, status.image, now);
+  status.localError = false;
+  status.localCheckedAt = now;
+  await publish(statusFile(dir), status);
+  return status;
+}
+
+async function run(dir, source = database.path, now = Date.now(), options = deployment, forceDrill = false) {
   const previous = await read(statusFile(dir));
   if (!previous?.savedAt || !previous.image || now - previous.savedAt >= options.snapshotHours * 3600000 ||
-      !(await listSnapshots(dir)).includes(filename(previous.savedAt))) {
+      !await fs.stat(dir).catch(() => null)) {
     await create(dir, source, { now, options });
   }
   const release = await lock(dir);
   try {
-    const status = await read(statusFile(dir));
-    const latest = filename(status.savedAt);
-    const drill = !status.verifiedAt || month(status.verifiedAt) !== month(now) ||
+    let status = await read(statusFile(dir));
+    const drill = forceDrill || !status.verifiedAt || month(status.verifiedAt) !== month(now) ||
       (options.recoveryBundle && (!status.bundleAt || month(status.bundleAt) !== month(now)));
     if (options.snapshotMirror) await checkReplica(dir, status, options, now, drill);
+    status = await checkLocal(dir, status, source, now, options, drill);
     if (!drill) return;
+    const latest = filename(status.savedAt);
     const local = path.join(dir, latest);
     try {
       const image = options.snapshotMirror ?
         path.join((await mirrorTarget(local, options.snapshotMirror, options)).dir, latest) : local;
-      if (!options.snapshotMirror) await verifyImage(image, status.image);
       await rehearse(dir, image, true, status.image);
       if (options.recoveryBundle) {
         const bundle = await fs.realpath(options.recoveryBundle);
@@ -186,6 +240,18 @@ async function run(dir, source = database.path, now = Date.now(), options = depl
 }
 
 let timer, running;
+async function drill() {
+  const update = require('./update-manager');
+  if (running || update.isUpdateRunning()) throw Object.assign(Error('Backup or update in progress'), { busy: true });
+  running = true;
+  try {
+    const dir = update.getPaths().backupsDir;
+    await run(dir, database.path, Date.now(), deployment, true);
+    const { verifiedAt, verifiedSavedAt } = await read(statusFile(dir));
+    return { verifiedAt, verifiedSavedAt };
+  } finally { running = false; }
+}
+
 function start() {
   if (timer) return;
   const tick = async () => {
@@ -202,4 +268,4 @@ function start() {
 }
 function stop() { clearInterval(timer); timer = null; }
 
-module.exports = { create, run, start, stop, rehearse, copyDatabase, statusFile, inspectMirror };
+module.exports = { create, run, drill, referenceFile, start, stop, rehearse, copyDatabase, statusFile, inspectMirror };

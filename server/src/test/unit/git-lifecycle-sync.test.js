@@ -103,7 +103,7 @@ test('sync updates files, stores the commit, and restarts a running npm app', as
 });
 
 test('sync does not restart when the app was stopped during the build', async () => {
-  const { app, src } = await makeGitApp('sync-stopped');
+  const { app, src, prevSha } = await makeGitApp('sync-stopped');
 
   // First call (wasRunning) reports online; by the time the build finishes the
   // process is gone.
@@ -123,8 +123,9 @@ test('sync does not restart when the app was stopped during the build', async ()
   assert.equal(restarts, 0);
 
   const source = await queries.getAppGitSource(app.id);
-  assert.equal(source.last_status, 'success');
-  assert.equal(source.deployed_commit, await GitLifecycle.currentHead(src));
+  assert.equal(source.last_status, 'staged');
+  assert.equal(source.deployed_commit, prevSha);
+  assert.equal(source.staged_commit, await GitLifecycle.currentHead(src));
 });
 
 test('build failure rolls back to the previous commit and stores failed', async () => {
@@ -203,6 +204,10 @@ test('restart failure keeps a pending checkout and same-SHA retry activates it o
   assert.match(source.last_error, /restart/i);
   online = false;
   assert.equal((await GitLifecycle.sync(app)).status, 'failed');
+  const offline = await queries.getAppGitSource(app.id);
+  assert.equal(offline.pending_restart, newSha);
+  assert.equal(offline.staged_commit, null);
+  assert.equal(offline.deployed_commit, prevSha);
   assert.equal(restarts, 1);
   online = true;
   assert.equal((await GitLifecycle.sync(app)).status, 'success');
