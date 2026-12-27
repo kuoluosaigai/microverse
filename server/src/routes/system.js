@@ -26,6 +26,8 @@ router.get('/config', (req, res) => {
     data: {
       upload: {
         maxFileSize: config.deployment.maxFileSize,
+        restoreLimit: config.deployment.restoreLimit,
+        extractLimit: config.deployment.extractLimit,
         maxFiles: config.deployment.maxFiles
       },
       appPublicUrlTemplate: config.deployment.appPublicUrlTemplate || null,

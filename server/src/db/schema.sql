@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS apps (
   port INTEGER,
   health_path TEXT,
   health_codes TEXT,
+  auto_rollback INTEGER NOT NULL DEFAULT 0,
   is_default INTEGER NOT NULL DEFAULT 0,
   status TEXT CHECK(status IN ('running', 'stopped')) DEFAULT 'stopped',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -146,8 +147,8 @@ CREATE TABLE IF NOT EXISTS app_git_source (
 
 -- Async deploy jobs (start / git pull): ONE row per app holding the current
 -- or most recent job — same shape as app_deploy_state/app_git_source, so the
--- UI summary and the single-flight claim stay trivial. Deploy *history* is
--- deliberately not here: it lives in the job's log file ([deploy-perf] lines).
+-- UI summary and the single-flight claim stay trivial. Terminal events are
+-- kept separately in deployment_history.
 --
 -- `status` doubles as the cross-worker lock: 'running' with a fresh
 -- started_at means an in-flight job holds the app; 'succeeded'/'failed' are
@@ -172,3 +173,41 @@ CREATE TABLE IF NOT EXISTS app_deploy_job (
   finished_at DATETIME,
   FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS http_observation (
+  app_id INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+  checked_at INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  detail TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS reset_http AFTER UPDATE OF status, port, health_path, health_codes ON apps
+BEGIN
+  DELETE FROM http_observation WHERE app_id = NEW.id;
+END;
+
+CREATE TABLE IF NOT EXISTS deployment_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+  finished_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  revision TEXT,
+  message TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_history_app ON deployment_history(app_id, id);
+CREATE TRIGGER IF NOT EXISTS prune_history AFTER INSERT ON deployment_history
+BEGIN
+  DELETE FROM deployment_history WHERE app_id = NEW.app_id AND id IN (
+    SELECT id FROM deployment_history WHERE app_id = NEW.app_id ORDER BY id DESC LIMIT -1 OFFSET 30
+  );
+END;
+
+-- A pull and its webhook equivalent are both recorded on Git claim release.
+-- Record launches separately, including applications with no Git binding.
+CREATE TRIGGER IF NOT EXISTS record_launch AFTER UPDATE OF status ON app_deploy_job
+WHEN OLD.status = 'running' AND NEW.status IN ('succeeded','failed') AND NEW.kind = 'start'
+BEGIN
+  INSERT INTO deployment_history(app_id, kind, status, revision, message)
+  VALUES (NEW.app_id, NEW.kind, NEW.status,
+    (SELECT deployed_commit FROM app_git_source WHERE app_id = NEW.app_id), substr(NEW.message, 1, 2000));
+END;

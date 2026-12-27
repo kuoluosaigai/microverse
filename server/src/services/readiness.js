@@ -55,4 +55,4 @@ async function waitForPort(port, timeout, app) {
   throw new Error('Port ' + port + ' not ready after ' + timeout + 'ms.' + details + ' Check the application logs.');
 }
 
-module.exports = { validateHealth, waitForPort };
+module.exports = { validateHealth, waitForPort, probe };

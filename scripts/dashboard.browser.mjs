@@ -87,7 +87,7 @@ test('missing process stays visible under issues and HTTP checks can be saved', 
   await page.getByPlaceholder('/health').fill('/ready')
   const request = page.waitForRequest('**/api/apps/1/health')
   await page.locator('.ant-modal-footer .ant-btn-primary').click()
-  assert.deepEqual((await request).postDataJSON(), { path: '/ready', codes: '200' })
+  assert.deepEqual((await request).postDataJSON(), { path: '/ready', codes: '200', autoRollback: false })
 })
 
 test('rollback requires confirmation and sends the selected full SHA', async t => {
@@ -106,4 +106,24 @@ test('rollback requires confirmation and sends the selected full SHA', async t =
   const request = page.waitForRequest('**/api/apps/1/git/rollback')
   await page.locator('.ant-modal-confirm .ant-btn-primary').click()
   assert.deepEqual((await request).postDataJSON(), { commit })
+})
+
+test('rank apps by CPU, filter HTTP issues and inspect the attempted revision', async t => {
+  const page = await openDashboard(t, { loggedIn: true, apps: [
+    { id: 2, name: 'quiet', status: 'running', deploy_type: 'npm', metrics: { cpu: 0, memory: 12 } },
+    { id: 1, name: 'busy', status: 'running', deploy_type: 'npm', metrics: { cpu: 82, memory: 34 },
+      httpHealth: { ok: false, detail: '503', ts: Date.now() } },
+  ] })
+  await page.route('**/api/apps/1/history', route => route.fulfill({ json: { success: true, data: [
+    { id: 1, kind: 'git', finished_at: '2026-01-01 12:00:00', status: 'failed', revision: 'ab'.repeat(20), message: 'unhealthy' }
+  ] } }))
+  await page.locator('.list-tools select').selectOption('cpu')
+  assert.equal(await page.locator('.app-row .name').first().innerText(), 'busy')
+  await page.locator('.list-tools input[type=checkbox]').check()
+  assert.equal(await page.locator('.app-row').count(), 1)
+  await page.getByText(/HTTP 503/).waitFor()
+  await page.locator('summary').click()
+  await page.getByRole('button', { name: '部署记录' }).click()
+  await page.getByText('abababab').waitFor()
+  await page.getByText('unhealthy').waitFor()
 })

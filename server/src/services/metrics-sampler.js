@@ -1,3 +1,4 @@
+const { probe, validateHealth } = require('./readiness');
 const config = require('../config');
 const ProcessManager = require('./process-manager');
 const { queries } = require('../db');
@@ -69,7 +70,10 @@ class MetricsSampler {
           uptimeMs: p.uptime ? ts - p.uptime : 0,
         }));
       const names = await queries.insertMetrics(samples);
-      await queries.observeProcesses(ts, all.filter(p => p.status === 'online').map(p => p.name));
+      const online = all.filter(p => p.status === 'online').map(p => p.name);
+      await queries.observeProcesses(ts, online);
+      // A slow endpoint must not stall resource sampling.
+      this.checkHealth(new Set(online)).catch(error => console.warn('HTTP monitoring failed:', error.message));
       if (prune) {
         for (const name of new Set(names)) await queries.pruneMetrics(name, cap);
       }
@@ -79,6 +83,29 @@ class MetricsSampler {
       console.warn(`MetricsSampler tick failed: ${err.message}`);
     } finally {
       this.sampling = false;
+    }
+  }
+
+  async checkHealth(online) {
+    if (this.probing) return;
+    this.probing = true;
+    try {
+      const targets = (await queries.getHealthTargets()).filter(app => online.has(app.name));
+      const worker = async () => {
+        while (targets.length) {
+          const app = targets.pop();
+          try {
+            const { path, codes } = validateHealth(app.health_path, app.health_codes);
+            const result = await probe(app.port, path, 2000);
+            await queries.recordHealth(app, codes.split(',').map(Number).includes(result), result);
+          } catch (error) {
+            console.warn('HTTP check failed for ' + app.name, error.message);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
+    } finally {
+      this.probing = false;
     }
   }
 
@@ -99,6 +126,12 @@ class MetricsSampler {
     if (result.status !== 'running' || (metrics && metrics.ts < cutoff)) {
       result.lastSampleAt = metrics?.ts ?? null;
       result.metrics = null;
+    }
+    if (result.status === 'running' && app.health_path && observation?.checked_at) {
+      result.httpHealth = {
+        ok: observation.checked_at < cutoff ? null : !!observation.ok,
+        ts: observation.checked_at, detail: observation.detail
+      };
     }
     return result;
   }

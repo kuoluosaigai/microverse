@@ -731,6 +731,50 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /apps/{id}/health:
+    put:
+      tags: [Applications]
+      operationId: setAppHealth
+      summary: Configure local HTTP readiness, monitoring and optional Git recovery
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string, example: /readyz, description: Empty disables HTTP checks }
+                codes: { type: string, example: '204', description: Accepted codes separated by commas }
+                autoRollback: { type: boolean, description: Omit to keep the current setting }
+      responses:
+        '200': { description: Saved check settings }
+        '400': { description: Invalid check settings }
+        '404': { description: App not found }
+        '409': { description: Deployment in progress }
+  /apps/{id}/history:
+    get:
+      tags: [Applications]
+      operationId: getDeploymentHistory
+      summary: List the most recent 30 launches and Git syncs with status and revision
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Newest events first }
+        '404': { description: App not found }
+  /apps/{id}/backup-size:
+    get:
+      tags: [Applications]
+      operationId: measureBackup
+      summary: Measure backup size and compare with restore limits
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: includeEnv, in: query, schema: { type: boolean, default: true } }
+      responses:
+        '200': { description: "Compressed and extracted byte counts with restoreLimit, extractLimit and fits" }
+        '404': { description: App not found }
   /apps/{id}/backup:
     get:
       tags: [Applications]
@@ -1001,10 +1045,19 @@ components:
           enum: [npm, http-server, nginx]
           example: "npm"
         port: { type: integer, nullable: true, example: 3000 }
+        health_path: { type: string, nullable: true, example: /readyz }
+        health_codes: { type: string, nullable: true, example: '204' }
+        auto_rollback: { type: integer, enum: [0, 1], example: 0 }
         status:
           type: string
-          enum: [running, stopped]
+          enum: [running, stopped, missing, unknown]
           example: "running"
+        httpHealth:
+          type: object
+          properties:
+            ts: { type: integer, description: "epoch ms" }
+            ok: { type: boolean, nullable: true, description: "null for stale observations" }
+            detail: { type: string, example: '503' }
         metrics:
           type: object
           nullable: true
@@ -1037,6 +1090,9 @@ components:
           enum: [npm, http-server, nginx]
           example: "npm"
         port: { type: integer, nullable: true, example: 3000 }
+        health_path: { type: string, nullable: true, example: /readyz }
+        health_codes: { type: string, nullable: true, example: '204' }
+        auto_rollback: { type: integer, enum: [0, 1], example: 0 }
         status:
           type: string
           enum: [running, stopped]
@@ -1226,4 +1282,6 @@ components:
           type: object
           properties:
             maxFileSize: { type: integer, example: 104857600 }
+            restoreLimit: { type: integer, example: 536870912 }
+            extractLimit: { type: integer, example: 2147483648 }
             maxFiles: { type: integer, example: 100 }

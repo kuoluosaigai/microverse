@@ -37,8 +37,8 @@ api.interceptors.response.use(
   }
 )
 
-export const setAppHealth = async (id, path, codes) => {
-  await api.put(`/apps/${id}/health`, { path, codes })
+export const setAppHealth = async (id, path, codes, autoRollback) => {
+  await api.put(`/apps/${id}/health`, { path, codes, autoRollback })
 }
 
 /**
@@ -248,6 +248,15 @@ export const appLogsStreamUrl = (id, lines = 100) =>
  * Backup-download URL for an app. Consumed via a programmatic <a download> click
  * (same-origin → session cookie rides automatically; no axios/blob needed).
  */
+export const getDeploymentHistory = async id => {
+  const response = await api.get(`/apps/${id}/history`)
+  return response.data.data
+}
+
+export const measureBackup = async (id, includeEnv) => {
+  const response = await api.get(`/apps/${id}/backup-size`, { params: { includeEnv }, timeout: UPLOAD_TIMEOUT_MS })
+  return response.data.data
+}
 export const backupAppUrl = (id, includeEnv = true) => `/api/apps/${id}/backup?includeEnv=${includeEnv}`
 
 /**

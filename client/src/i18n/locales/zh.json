@@ -35,6 +35,10 @@
     "logout": "登出"
   },
   "dashboard": {
+    "order": "排序方式",
+    "latest": "最近创建",
+    "byCpu": "CPU 从高到低",
+    "byMemory": "内存从高到低",
     "loadFailed": "无法加载应用列表。",
     "retry": "重试",
     "stale": "显示 {{time}} 的数据。",
@@ -99,9 +103,21 @@
     "gitDisabled": "此应用已绑定 Git 仓库，文件由仓库同步。请先解除绑定后再上传文件。"
   },
   "appCard": {
+    "history": "部署记录",
+    "noHistory": "暂无部署记录",
+    "historyError": "加载部署记录失败",
+    "checkFailed": "检查失败",
+    "checkStale": "检查已过期",
+    "requiredLimits": "目标实例至少需要 MAX_RESTORE_SIZE={{zip}} 和 MAX_RESTORE_EXTRACTED_SIZE={{raw}}。",
+    "measure": "检查恢复容量",
+    "measureError": "容量检查失败，请重试",
+    "sizeResult": "压缩包 {{zip}} 字节，展开后 {{raw}} 字节。",
+    "sizeFits": "符合当前实例容量限制。",
+    "sizeExceeded": "超出当前恢复容量。请核对 MAX_RESTORE_SIZE（需大于压缩包）和 MAX_RESTORE_EXTRACTED_SIZE。",
+    "autoRollback": "运行中 Git 应用更新后启动检查失败时，自动回退一次并暂停自动更新。仅适合可安全回退代码的应用，不还原数据库。",
     "backupScope": "包含应用文件和健康检查配置。Git 和域名以恢复清单提供，需重新绑定。符号链接、外部数据库和目录外文件需单独备份。",
     "health": "健康检查",
-    "healthHelp": "下次启动或重启时请求本机应用端口。留空沿用默认检查。请填写无需登录的只读路径，不含域名和参数。",
+    "healthHelp": "启动、重启及运行期间定期请求本机应用端口。留空沿用默认检查。请填写无需登录的只读路径，不含域名和参数。",
     "healthPath": "HTTP 路径",
     "healthCodes": "接受的状态码（逗号分隔）",
     "healthError": "保存检查配置失败",
@@ -336,6 +352,7 @@
     }
   },
   "messages": {
+    "restoreLimit": "备份过大。请将 MAX_RESTORE_SIZE 至少调至 {{bytes}} 字节。",
     "restoreGit": "重新绑定 Git 并更新 Webhook",
     "restoreDomains": "核对并重新映射域名",
     "restoreDefault": "确认是否设为根域默认应用",

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Modal, Spin, Input, Checkbox, message } from 'antd'
 import { FolderFilled, FileOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import { getAppFiles, backupAppUrl, setAppHealth } from '../api/apps'
+import { getAppFiles, backupAppUrl, setAppHealth, measureBackup, getDeploymentHistory } from '../api/apps'
 import EnvModal from './EnvModal'
 import GitModal from './GitModal'
 import DeployLogDrawer from './DeployLogDrawer'
@@ -14,30 +14,65 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
   const [open, setOpen] = useState(true)
   const [files, setFiles] = useState(null)
   const [deleteFiles, setDeleteFiles] = useState(false)
+  const [estimate, setEstimate] = useState(null)
+  const [measuring, setMeasuring] = useState(false)
   const [includeEnv, setIncludeEnv] = useState(true)
   const [path, setPath] = useState(app.health_path || '')
   const [codes, setCodes] = useState(app.health_codes || '200')
+  const [autoRollback, setAutoRollback] = useState(!!app.auto_rollback)
   const [saving, setSaving] = useState(false)
   const close = () => setOpen(false)
+  const measure = async () => {
+    setMeasuring(true)
+    try {
+      setEstimate(await measureBackup(app.id, includeEnv))
+    } catch {
+      message.error(t('appCard.measureError'))
+    } finally {
+      setMeasuring(false)
+    }
+  }
 
   useEffect(() => {
-    if (!open || type !== 'directory') return
+    if (!open || !['directory', 'history'].includes(type)) return
     let active = true
-    getAppFiles(app.id)
+    const load = type === 'history' ? getDeploymentHistory : getAppFiles
+    load(app.id)
       .then(data => { if (active) setFiles(data) })
       .catch(() => {
         if (!active) return
-        message.error(t('appCard.loadDirectoryError'))
+        message.error(t(type === 'history' ? 'appCard.historyError' : 'appCard.loadDirectoryError'))
         setOpen(false)
       })
     return () => { active = false }
   }, [app.id, open, type, t])
 
+  if (type === 'history') {
+    return (
+      <Modal title={t('appCard.history') + ' · ' + app.name} open={open} afterClose={afterClose}
+        footer={null} onCancel={close}>
+        {!files ? <Spin /> : !files.length ? <p>{t('appCard.noHistory')}</p> : (
+          <ol className="release-list">
+            {files.map(item => (
+              <li key={item.id}>
+                {new Date(item.finished_at.replace(' ', 'T') + 'Z').toLocaleString()}
+                {' · '}{item.kind === 'git' ? 'Git' : t('common.start')}
+                {item.revision && <code title={item.revision}> {item.revision.slice(0, 8)}</code>}
+                {' · '}{t(item.status === 'succeeded' ? 'common.success' : 'common.error')}
+                {item.message && <div>{item.message}</div>}
+              </li>
+            ))}
+          </ol>
+        )}
+      </Modal>
+    )
+  }
+
   if (type === 'health') {
     const save = async () => {
       setSaving(true)
       try {
-        await setAppHealth(app.id, path.trim(), codes.trim())
+        await setAppHealth(app.id, path.trim(), codes.trim(), autoRollback)
         close()
         onRefresh()
       } catch (err) {
@@ -50,6 +85,9 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
       <Modal title={t('appCard.health')} open={open} afterClose={afterClose}
         onOk={save} confirmLoading={saving} onCancel={close}>
         <p>{t('appCard.healthHelp')}</p>
+        {app.git && <Checkbox checked={autoRollback} onChange={e => setAutoRollback(e.target.checked)}>
+          {t('appCard.autoRollback')}
+        </Checkbox>}
         <label>{t('appCard.healthPath')}
           <Input value={path} placeholder="/health" onChange={e => setPath(e.target.value)} allowClear />
         </label>
@@ -136,7 +174,16 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
       >
         <p>{t('appCard.backupScope')}</p>
         <p>{t('appCard.backupWarning')}</p>
-        <Checkbox checked={includeEnv} onChange={e => setIncludeEnv(e.target.checked)}>
+        <button type="button" className="text-link" disabled={measuring} onClick={measure}>
+          {measuring ? t('common.loading') : t('appCard.measure')}
+        </button>
+        {estimate && <p role="status">
+          {t('appCard.sizeResult', { zip: estimate.compressed.toLocaleString(), raw: estimate.extracted.toLocaleString() })}
+          <br />{t('appCard.requiredLimits', { zip: estimate.compressed + 1, raw: estimate.extracted })}
+          <br />{t(estimate.fits ? 'appCard.sizeFits' : 'appCard.sizeExceeded')}
+        </p>}
+        <p />
+        <Checkbox checked={includeEnv} disabled={measuring} onChange={e => { setIncludeEnv(e.target.checked); setEstimate(null) }}>
           {t('appCard.includeEnv')}
         </Checkbox>
       </Modal>

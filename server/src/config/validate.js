@@ -5,11 +5,24 @@
  * an invalid config must crash the boot immediately, not fail at request time).
  */
 function validateConfig(config) {
+  const path = require('node:path');
+  const { runtimeDir, backupDir } = config.deployment;
+  for (const dir of [runtimeDir, backupDir]) {
+    if (dir && !path.isAbsolute(dir)) throw new Error('APP_RUNTIME_ROOT and BACKUP_DIR must use absolute paths');
+  }
+  if (runtimeDir && backupDir && path.resolve(runtimeDir) === path.resolve(backupDir)) {
+    throw new Error('APP_RUNTIME_ROOT and BACKUP_DIR must be different');
+  }
+
   const { portRangeMin, portRangeMax } = config.deployment;
 
   if (!Number.isInteger(portRangeMin) || !Number.isInteger(portRangeMax)
     || portRangeMin < 1 || portRangeMax > 65535) {
     throw new Error(`Invalid app port range: APP_PORT_MIN/APP_PORT_MAX must be integers within 1..65535 (got ${portRangeMin}..${portRangeMax})`);
+  }
+  for (const key of ['restoreLimit', 'extractLimit', 'backupHours', 'backupKeep']) {
+    const n = config.deployment[key];
+    if (n !== undefined && (!Number.isSafeInteger(n) || n < 1)) throw new Error(key + ' must be a positive integer');
   }
   const timeout = config.deployment.readyTimeoutMs;
   if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 0 || timeout > 120000)) {

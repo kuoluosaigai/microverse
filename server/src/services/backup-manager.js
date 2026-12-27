@@ -33,7 +33,7 @@ function checklist(data) {
   };
 }
 
-async function addTree(zip, dir, relative, includeEnv) {
+async function addTree(zip, dir, relative, includeEnv, stats) {
   for await (const file of await fs.promises.opendir(dir)) {
     if (zip.outputStream.destroyed) return;
     const name = file.name;
@@ -43,13 +43,14 @@ async function addTree(zip, dir, relative, includeEnv) {
     const entry = relative + '/' + name;
     if (file.isDirectory()) {
       zip.addEmptyDirectory(entry);
-      await addTree(zip, full, entry, includeEnv);
+      await addTree(zip, full, entry, includeEnv, stats);
     } else if (file.isFile()) {
       // The archive opens one file at a time, respecting HTTP backpressure.
       const { mode, mtime } = await fs.promises.lstat(full);
       zip.addReadStreamLazy(entry, { mode, mtime }, callback => {
         if (zip.outputStream.destroyed) return callback(new Error('Download cancelled'));
         const input = fs.createReadStream(full, { flags: fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) });
+        input.on('data', chunk => { stats.extracted += chunk.length; });
         const cancel = () => input.destroy();
         zip.outputStream.once('close', cancel);
         input.once('close', () => zip.outputStream.off('close', cancel));
@@ -86,7 +87,7 @@ async function unpack(input, dir) {
       if (name !== MANIFEST_NAME && !name.startsWith('files/')) continue;
       if (name === MANIFEST_NAME && entry.uncompressedSize > MANIFEST_LIMIT) throw new Error('Manifest too large');
       total += entry.uncompressedSize;
-      if (total > config.deployment.maxFileSize * 20) throw new Error('Uncompressed backup too large');
+      if (total > config.deployment.extractLimit) throw new Error('Uncompressed backup too large');
       const target = path.join(dir, name);
       if (name.endsWith('/')) {
         await fs.promises.mkdir(target, { recursive: true });
@@ -128,10 +129,22 @@ class BackupManager {
     const zip = new yazl.ZipFile();
     zip.on('error', error => zip.outputStream.destroy(error));
     zip.addBuffer(json, MANIFEST_NAME);
-    addTree(zip, app.path, 'files', includeEnv)
+    const stats = { extracted: json.length };
+    addTree(zip, app.path, 'files', includeEnv, stats)
       .then(() => zip.end())
       .catch(error => zip.outputStream.destroy(error));
-    return { stream: zip.outputStream, filename: app.name + '-backup.zip' };
+    return { stats, stream: zip.outputStream, filename: app.name + '-backup.zip' };
+  }
+
+  // Count the actual compressed output, including ZIP headers. Never buffer
+  // the archive in memory. This is opt-in because compression costs CPU.
+  static async measure(app, options) {
+    const { stream, stats } = await this.createBackup(app, options);
+    let compressed = 0;
+    for await (const chunk of stream) compressed += chunk.length;
+    const { restoreLimit, extractLimit } = config.deployment;
+    return { compressed, extracted: stats.extracted, restoreLimit, extractLimit,
+      fits: compressed < restoreLimit && stats.extracted <= extractLimit };
   }
 
   static async restoreBackup(input) {

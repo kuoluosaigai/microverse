@@ -19,6 +19,7 @@ function Dashboard() {
   const [loadFailed, setLoadFailed] = useState(false)
   const [lastUpdated, setLastUpdated] = useState(null)
   const [query, setQuery] = useState('')
+  const [order, setOrder] = useState('')
   const [issuesOnly, setIssuesOnly] = useState(false)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -109,6 +110,10 @@ function Dashboard() {
     const file = e.target.files && e.target.files[0]
     e.target.value = '' // allow re-selecting the same file
     if (!file) return
+    if (file.size >= appConfig?.upload?.restoreLimit) {
+      message.error(t('messages.restoreLimit', { bytes: (file.size + 1).toLocaleString() }))
+      return
+    }
     try {
       const restored = await restoreApp(file)
       const tasks = restored.checklist
@@ -136,10 +141,12 @@ function Dashboard() {
   const suffix = runningCount ? ' ' + t('dashboard.runningSuffix', { count: runningCount }) : ''
 
   const visibleApps = apps.filter(app => {
-    const issue = ['unknown', 'missing'].includes(app.status) || app.lastSampleAt || app.git?.pending_restart || app.git?.last_status === 'failed' ||
+    const issue = (app.httpHealth && !app.httpHealth.ok) || ['unknown', 'missing'].includes(app.status) || app.lastSampleAt || app.git?.pending_restart || app.git?.last_status === 'failed' ||
       app.deploy?.status === 'failed' || (app.deploy?.status === 'succeeded' && app.deploy.message)
     return (!issuesOnly || issue) && app.name.toLowerCase().includes(query.trim().toLowerCase())
   })
+
+  if (order) visibleApps.sort((a, b) => (b.metrics?.[order] ?? -1) - (a.metrics?.[order] ?? -1))
 
   const right = (
     <>
@@ -191,6 +198,11 @@ function Dashboard() {
         <div className="list-tools">
           <input type="search" aria-label={t('dashboard.search')} placeholder={t('dashboard.search')}
             value={query} onChange={e => setQuery(e.target.value)} />
+          <select value={order} aria-label={t('dashboard.order')} onChange={e => setOrder(e.target.value)}>
+            <option value="">{t('dashboard.latest')}</option>
+            <option value="cpu">{t('dashboard.byCpu')}</option>
+            <option value="memory">{t('dashboard.byMemory')}</option>
+          </select>
           <label><input type="checkbox" checked={issuesOnly} onChange={e => setIssuesOnly(e.target.checked)} />
             {' '}{t('dashboard.issues')}</label>
         </div>

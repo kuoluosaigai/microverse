@@ -85,6 +85,12 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
             )}
           </div>
         )}
+        {app.httpHealth && (
+          <div className={app.httpHealth.ok ? 'sub' : 'sub issue'} title={new Date(app.httpHealth.ts).toLocaleString()}>
+            HTTP {app.httpHealth.detail}
+            {!app.httpHealth.ok && ' · ' + t(app.httpHealth.ok === null ? 'appCard.checkStale' : 'appCard.checkFailed')}
+          </div>
+        )}
         {app.git?.pending_restart && <div className="sub issue">{t('appCard.pendingRestart')}</div>}
         {app.git?.last_status === 'failed' && !deployFailedInline && (
           <div className="sub issue">{app.git.last_error || t('common.error')}</div>
@@ -181,6 +187,9 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
         <details className="more-actions">
           <summary className="act">{t('appCard.more')}</summary>
           <div className="extra-actions">
+            <button className="act" onClick={() => onDialog('history')}>
+              {t('appCard.history')}
+            </button>
             <button className="act" onClick={() => onDialog('backup')}>
               {t('appCard.backup')}
             </button>

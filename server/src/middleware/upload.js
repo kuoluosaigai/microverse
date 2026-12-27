@@ -77,11 +77,14 @@ const receiveBackup = multer({
     }
   }),
   fileFilter,
-  limits: { fileSize: MAX_FILE_SIZE }
+  limits: { fileSize: config.deployment.restoreLimit }
 }).single('file');
 
 function restoreUpload(req, res, next) {
   receiveBackup(req, res, error => {
+    if (error?.code === 'LIMIT_FILE_SIZE') {
+      error.message = 'Backup exceeds MAX_RESTORE_SIZE (' + config.deployment.restoreLimit + ' bytes)';
+    }
     if (error && req.restoreTemp) {
       return fs.rm(req.restoreTemp, { recursive: true, force: true }, () => next(error));
     }

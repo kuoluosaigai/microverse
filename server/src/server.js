@@ -3,6 +3,7 @@ const { createApp } = require('./app');
 const { dbReady } = require('./db');
 const NginxLifecycle = require('./services/nginx-lifecycle');
 const ProcessManager = require('./services/process-manager');
+const scheduledBackups = require('./services/scheduled-backups');
 const metricsSampler = require('./services/metrics-sampler');
 const AuthManager = require('./services/auth-manager');
 const ProxyManager = require('./services/proxy-manager');
@@ -41,6 +42,7 @@ const server = app.listen(config.server.port, config.server.host, () => {
 
   dbReady.then(async () => {
     await AuthManager.ensureAdmin();
+    if (instanceId === undefined || instanceId === '0') scheduledBackups.start();
     // A worker that died mid-deploy (crash, platform self-reload) leaves its
     // deploy-job row 'running' forever — converge those orphans to failed.
     // Its own .catch, and awaited after it: boot must never die on
@@ -73,6 +75,7 @@ server.requestTimeout = 10 * 60 * 1000;
 
 function shutdown() {
   metricsSampler.stop();
+  scheduledBackups.stop();
   console.log('\nShutdown signal received: closing HTTP server');
   server.close(() => { console.log('HTTP server closed'); process.exit(0); });
 }

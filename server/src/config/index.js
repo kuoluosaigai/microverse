@@ -55,6 +55,12 @@ const config = {
 
     // File upload limits
     maxFileSize: intFromEnv('MAX_FILE_SIZE', 100 * 1024 * 1024), // 100MB
+    restoreLimit: intFromEnv('MAX_RESTORE_SIZE', Math.max(512 * 1024 ** 2, intFromEnv('MAX_FILE_SIZE', 0))),
+    extractLimit: intFromEnv('MAX_RESTORE_EXTRACTED_SIZE', Math.max(2 * 1024 ** 3, intFromEnv('MAX_FILE_SIZE', 0) * 20)),
+    backupDir: process.env.BACKUP_DIR || '',
+    backupHours: intFromEnv('BACKUP_INTERVAL_HOURS', 24),
+    backupKeep: intFromEnv('BACKUP_KEEP', 7),
+    runtimeDir: process.env.APP_RUNTIME_ROOT || '',
     maxFiles: intFromEnv('MAX_FILES', 100),
 
     // npm install / build timeouts (ms)

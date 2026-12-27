@@ -456,6 +456,40 @@ class GitLifecycle {
     await this.gitExec(['update-ref', 'refs/microverse/previous', current], { cwd: app.path });
   }
 
+  // Stay inside the sync claim. Do not recurse through sync(), fetch a new
+  // head or retry a failed recovery. The original release remains a failure.
+  static async activationFailed(app, source, ctx, newSha, wasRunning, failure) {
+    const previous = source.deployed_commit;
+    const recover = app.auto_rollback === 1 && wasRunning && !ctx?.rollbackCommit &&
+      /^[a-f0-9]{40}$/.test(previous) && previous !== newSha;
+    let recovered = false;
+    let message = failure;
+    if (recover) {
+      try {
+        await this.gitExec(['cat-file', '-e', previous + '^{commit}'], { cwd: app.path });
+        await this.gitExec(['reset', '--hard', previous], { cwd: app.path });
+        await this.gitExec(this.cleanArgs(app), { cwd: app.path });
+        if (app.deploy_type === 'npm') {
+          await npmLifecycle().ensureBuilt(app.id, app.path, {
+            force: true, logFile: ctx?.logFile, onStep: ctx?.onStep
+          });
+          await processManager().restartProcess(app.name, app.port, app);
+        } else {
+          await processManager().waitUntilReady(app.name, app.port, undefined, app);
+        }
+        recovered = true;
+        message += ' | Recovered ' + previous.slice(0, 8);
+      } catch (error) {
+        message += ' | Recovery failed: ' + error.message;
+      }
+      message += ' | Auto-updates paused';
+    }
+    await db().queries.finishGitSync(app.id, {
+      status: 'failed', error: message, recovered, pauseUpdates: recover
+    });
+    return { status: 'failed', deployedCommit: previous, error: message };
+  }
+
   /**
    * Body of a claimed sync. Callers must hold the claim.
    * @param {object} app
@@ -505,17 +539,20 @@ class GitLifecycle {
         }
       }
     } catch (err) {
-      const message = err && err.message ? err.message : String(err);
+      let message = err && err.message ? err.message : String(err);
+      // Before activation the existing process is still serving. Repair
+      // its checkout without interrupting it or launching a stopped app.
       const rollbackTo = prevSha;
+      let restored = false;
       if (rollbackTo) {
         try {
           await this.gitExec(['reset', '--hard', rollbackTo], { cwd: app.path });
-        } catch (_rollbackErr) {
-          // Keep the original failure; the stored deployed_commit still tells
-          // which commit the app should be running.
+          restored = true;
+        } catch (rollbackError) {
+          message += ' | Checkout recovery failed: ' + rollbackError.message;
         }
       }
-      if (rollbackTo && app.deploy_type === 'npm') {
+      if (restored && app.deploy_type === 'npm') {
         try {
           // Force: the restored package.json/lockfile match the stored install
           // fingerprint, so the fingerprint gates would skip the very install
@@ -527,8 +564,8 @@ class GitLifecycle {
             ? { force: true, logFile: ctx.logFile, onStep: ctx.onStep }
             : { force: true };
           await npmLifecycle().ensureBuilt(app.id, app.path, rollbackOptions);
-        } catch (_rebuildErr) {
-          // Best-effort only: never mask the original error.
+        } catch (rebuildError) {
+          message += ' | Rebuild failed: ' + rebuildError.message;
         }
       }
       await db().queries.finishGitSync(app.id, { status: 'failed', error: message });
@@ -543,8 +580,7 @@ class GitLifecycle {
         await processManager().waitUntilReady(app.name, app.port, undefined, app);
       } catch (error) {
         const message = 'Health check failed: ' + error.message;
-        await db().queries.finishGitSync(app.id, { status: 'failed', error: message });
-        return { status: 'failed', deployedCommit: source.deployed_commit, error: message };
+        return this.activationFailed(app, source, ctx, newSha, wasRunning, message);
       }
     }
 
@@ -560,8 +596,7 @@ class GitLifecycle {
           await processManager().restartProcess(app.name, app.port, app);
         } catch (err) {
           const message = 'Restart failed: ' + (err?.message || String(err));
-          await db().queries.finishGitSync(app.id, { status: 'failed', error: message });
-          return { status: 'failed', deployedCommit: source.deployed_commit, error: message };
+          return this.activationFailed(app, source, ctx, newSha, running, message);
         }
       }
     }

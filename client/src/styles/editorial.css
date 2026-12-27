@@ -287,3 +287,7 @@
 .more-actions summary { width: fit-content; }
 .extra-actions { margin-top: 10px; }
 .load-alert, .app-row .issue { color: var(--accent); overflow-wrap: anywhere; text-transform: none; }
+.list-tools select { font: inherit; color: var(--ink); background: transparent; border: 0; padding: 6px 0; }
+.release-list { max-height: 55vh; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.release-list li { padding: 10px 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.release-list code { font-family: var(--mono); }

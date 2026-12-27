@@ -122,11 +122,35 @@ router.put('/apps/:id/health', async (req, res, next) => {
     } catch (error) {
       return res.status(400).json({ success: false, error: { message: error.message } });
     }
-    await queries.setHealth(app.id, health.path, health.codes);
+    const rollback = req.body.autoRollback;
+    if (rollback !== undefined && typeof rollback !== 'boolean') {
+      return res.status(400).json({ success: false, error: { message: 'Invalid autoRollback' } });
+    }
+    await queries.setHealth(app.id, health.path, health.codes, rollback);
     res.json({ success: true, data: health });
   } catch (error) {
     if (sendDeployConflict(res, error)) return;
     if (error.message === 'App not found') return res.status(404).json({ success: false, error: { message: error.message } });
+    next(error);
+  }
+});
+
+router.get('/apps/:id/history', async (req, res, next) => {
+  try {
+    if (!await queries.getAppById(req.params.id)) return res.sendStatus(404);
+    res.json({ success: true, data: await queries.getDeploymentHistory(req.params.id) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/apps/:id/backup-size', async (req, res, next) => {
+  try {
+    const app = await AppManager.getAppById(req.params.id);
+    const data = await BackupManager.measure(app, { includeEnv: req.query.includeEnv !== 'false' });
+    res.json({ success: true, data });
+  } catch (error) {
+    if (error.message === 'App not found') return res.sendStatus(404);
     next(error);
   }
 });

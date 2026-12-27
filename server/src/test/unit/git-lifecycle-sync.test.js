@@ -631,3 +631,60 @@ test('static sync waits for its HTTP health check before promoting a changed tre
   assert.equal(probe.mock.callCount(), 1);
   assert.equal(GitLifecycle.rollbackTarget(await queries.getAppGitSource(app.id)), prevSha);
 });
+
+for (const oldFails of [false, true]) {
+  test('opt-in rollback tries the confirmed release once, recovery failure = ' + oldFails, async () => {
+    const { app, src, appPath, prevSha } = await makeGitApp('auto-recover-' + Number(oldFails));
+    await queries.setHealth(app.id, '/readyz', '204', true);
+    mock.method(ProcessManager, 'getProcessStatus', async () => onlineStatus());
+    const builds = mock.method(NpmLifecycle, 'ensureBuilt', async () => {});
+    let starts = 0;
+    mock.method(ProcessManager, 'restartProcess', async () => {
+      if (++starts === 1) throw new Error('HTTP 503');
+      if (oldFails) throw new Error('HTTP 502');
+    });
+    await commitTo(src, 'unhealthy', 'rejected');
+    const rejected = await GitLifecycle.currentHead(src);
+    const result = await GitLifecycle.sync(await AppManager.getAppById(app.id));
+    assert.equal(result.status, 'failed');
+    assert.equal(starts, 2);
+    assert.equal(builds.mock.callCount(), 2);
+    assert.equal(builds.mock.calls[1].arguments[2].force, true);
+    assert.equal(await GitLifecycle.currentHead(appPath), prevSha);
+    await require('../../db').applyMigrations();
+    const source = await queries.getAppGitSource(app.id);
+    assert.equal(source.deployed_commit, prevSha);
+    assert.equal(source.auto_update, 0);
+    assert.equal(source.pending_restart, oldFails ? rejected : null);
+    assert.match(source.last_error, oldFails ? /503.*Recovery failed: HTTP 502/ : /503.*Recovered/);
+    const [event] = await queries.getDeploymentHistory(app.id);
+    assert.equal(event.status, 'failed');
+    assert.equal(event.revision, rejected);
+    assert.equal(event.message, source.last_error);
+  });
+}
+
+test('automatic rollback never activates a stopped application', async () => {
+  const { app, src } = await makeGitApp('auto-stopped');
+  mock.method(ProcessManager, 'getProcessStatus', async () => ({ exists: false }));
+  mock.method(NpmLifecycle, 'ensureBuilt', async () => {});
+  const restart = mock.method(ProcessManager, 'restartProcess', async () => {});
+  await commitTo(src, 'two', 'two');
+  await GitLifecycle.sync({ ...app, auto_rollback: 1 });
+  assert.equal(restart.mock.callCount(), 0);
+});
+
+test('a pending retry cannot revive an app stopped before activation', async () => {
+  const { app, src, prevSha } = await makeGitApp('retry-offline');
+  await commitTo(src, 'new', 'new');
+  await queries.setPendingRestart(app.id, await GitLifecycle.currentHead(src));
+  let probes = 0;
+  mock.method(ProcessManager, 'getProcessStatus', async () => ++probes === 1 ? onlineStatus() : { exists: false });
+  mock.method(NpmLifecycle, 'ensureBuilt', async () => {});
+  const restart = mock.method(ProcessManager, 'restartProcess', async () => {});
+  const result = await GitLifecycle.sync({ ...app, auto_rollback: 1 });
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /offline/);
+  assert.equal(result.deployedCommit, prevSha);
+  assert.equal(restart.mock.callCount(), 0);
+});

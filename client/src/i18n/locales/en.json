@@ -35,6 +35,10 @@
     "logout": "Sign out"
   },
   "dashboard": {
+    "order": "Sort applications",
+    "latest": "Newest first",
+    "byCpu": "Highest CPU",
+    "byMemory": "Highest memory",
     "loadFailed": "Could not load applications.",
     "retry": "Retry",
     "stale": "Showing data from {{time}}.",
@@ -99,9 +103,21 @@
     "gitDisabled": "This app is bound to a Git repository and its files come from that repository. Unbind the Git source before uploading files."
   },
   "appCard": {
+    "history": "Deployment history",
+    "noHistory": "No deployments yet",
+    "historyError": "Could not load deployment history",
+    "checkFailed": "Check failed",
+    "checkStale": "Check expired",
+    "requiredLimits": "Minimum target settings are MAX_RESTORE_SIZE={{zip}} and MAX_RESTORE_EXTRACTED_SIZE={{raw}}.",
+    "measure": "Check restore capacity",
+    "measureError": "Capacity check failed. Try again.",
+    "sizeResult": "ZIP {{zip}} bytes, extracted {{raw}} bytes.",
+    "sizeFits": "Fits this instance’s limits.",
+    "sizeExceeded": "Exceeds restore limits. Check MAX_RESTORE_SIZE (must exceed the ZIP size) and MAX_RESTORE_EXTRACTED_SIZE.",
+    "autoRollback": "If activation fails on a live Git update, recover once and pause updates. Enable only for reversible releases. Databases are not restored.",
     "backupScope": "Includes files and health settings. Reconnect Git and domains from the checklist. Back up symlinks, external databases and files outside the app separately.",
     "health": "Health check",
-    "healthHelp": "Checked on the local port at start or restart. Use a read-only path without a domain or query. Leave blank for default checks.",
+    "healthHelp": "Checked on the local port at startup, on restart and periodically while running. Use a read-only path without a domain or query. Leave blank for default checks.",
     "healthPath": "HTTP path",
     "healthCodes": "Accepted response codes (comma-separated)",
     "healthError": "Could not save health check",
@@ -336,6 +352,7 @@
     }
   },
   "messages": {
+    "restoreLimit": "Increase MAX_RESTORE_SIZE to at least {{bytes}} bytes.",
     "restoreGit": "Reconnect Git and update webhooks",
     "restoreDomains": "Review and remap domains",
     "restoreDefault": "Review root domain default",

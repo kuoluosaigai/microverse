@@ -28,10 +28,15 @@ Search the dashboard by name or filter for issues. Failed refreshes keep the las
 
 ### Deployment and recovery
 
+- Enable automatic rollback per Git app in **Health check**. It is off by default. When a running app fails activation after an update, Microverse tries the last confirmed local revision once, checks it again and pauses automatic updates. The release remains failed with the recovery result attached. Allow for brief downtime. Enable only if reverting code is safe. Database migrations are outside its scope.
+- Configured HTTP paths are checked periodically on online apps with a two-second timeout. These observations only affect the dashboard and issue filter. For kuoluosaigai, use `/readyz` and accept only `204` to reject an accidental homepage response. Sort by CPU or memory, or open **More actions → Deployment history** for the latest 30 launches and Git syncs.
+- To separate runtime data, set `APP_RUNTIME_ROOT` to an absolute directory outside the apps tree. On npm app start, Microverse creates `<root>/<id>-<name>` and supplies it as `MICROVERSE_DATA_DIR`. Configure the application to use it. Stop writes and migrate existing files separately. External files survive app deletion.
+- Set `BACKUP_DIR` to a separate private absolute directory outside the apps tree for scheduled archives. Due dates are checked at startup and every 15 minutes. By default each app gets a daily archive and retains seven copies (`BACKUP_INTERVAL_HOURS`, `BACKUP_KEEP`). Rotation follows a complete, size-checked write. These backups omit managed variable values, environment files and generated PM2 configs. Protect other sensitive files, back up external data and secrets separately, and pause writes if you need a consistent snapshot.
+
 - The dashboard uses a shared PM2 observation. Two consecutive misses mark a running app as missing. A failed poll or three missed intervals indicate unknown status. Stale samples stay in history with a timestamp instead of being shown as live.
 - Under **More actions → Health check**, optionally set a local read-only HTTP path such as `/health` and accepted response codes such as `200,204`. Checks run on start, restart and updates to running static sites. They never follow redirects. Clear the path for default behavior.
 - **More actions → Git → Roll back** restores the previous local Git revision, or the last confirmed one after a failed activation. It overwrites the working tree, rebuilds npm apps and restarts previously running npm processes. Successful rollback pauses automatic updates until you re-enable them. Local Git objects are required. Back up databases, secrets and runtime data separately.
-- ZIP exports and restores stream one file at a time. Health settings are restored. Review the checklist for Git, webhook configuration, omitted variables and domains. Symlinks, webhook secrets and external data require separate handling. Restore into an empty directory with an unused app name. Uploads are limited by `MAX_FILE_SIZE`, extracted content by 20 times that limit and manifests by 4 MiB.
+- ZIP exports and restores stream one file at a time. Health settings are restored. Review the checklist for Git, webhook configuration, omitted variables and domains. Symlinks, webhook secrets and external data require separate handling. Restore into an empty directory with an unused app name. Ordinary uploads use `MAX_FILE_SIZE`. A restore ZIP must be smaller than `MAX_RESTORE_SIZE` (default 512 MiB or the ordinary limit, whichever is larger). Expanded contents must fit `MAX_RESTORE_EXTRACTED_SIZE` (default 2 GiB or 20 times the ordinary limit, whichever is larger), including a manifest of at most 4 MiB. Check capacity in the backup dialog to see minimum byte limits for the current files.
 
 
 - PM2 must report the process online. By default, launches and restarts also wait up to 15 seconds for TCP on the assigned loopback port. Set `APP_READY_TIMEOUT_MS` to 0 to disable the TCP probe for non-listening workers. The maximum is 120000 ms. TCP readiness does not verify application responses or external domain reachability. Proxy failures appear as warnings.
@@ -149,7 +154,7 @@ will bite large uploads or backup restores:
 
 | Directive | nginx default | Set to | Why |
 |---|---|---|---|
-| `client_max_body_size` | `1m` | `100m` (or your `MAX_FILE_SIZE`) | uploads and backup restores above 1MB get **413** |
+| `client_max_body_size` | `1m` | Allow both `MAX_FILE_SIZE` and `MAX_RESTORE_SIZE` plus multipart overhead | uploads and backup restores above 1MB get **413** |
 | `proxy_read_timeout` | `60s` | `600s` | large uploads and restores are still synchronous — streaming the body plus ZIP extraction can exceed 60s on slow links/disks. Deploys no longer hold a request (`POST /api/apps/:id/start` answers 202 in ~1s, the cost being the PM2 reconcile), so 600s is belt-and-braces for the file-payload paths, not a start requirement |
 | `proxy_send_timeout` | `60s` | `600s` | slow request bodies on poor uplinks |
 

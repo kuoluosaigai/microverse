@@ -102,13 +102,14 @@ async function initDatabase() {
 // to an existing table, so each new column needs an ALTER guarded by presence.
 // Idempotent: safe on fresh DBs (column already in schema) and existing DBs.
 async function applyMigrations() {
-  for (const [table, column] of [
+  for (const [table, column, type = 'TEXT'] of [
+    ['apps', 'auto_rollback', 'INTEGER NOT NULL DEFAULT 0'],
     ['apps', 'health_path'], ['apps', 'health_codes'], ['app_git_source', 'previous_commit']
   ]) {
     const columns = await dbAll(`PRAGMA table_info(${table})`);
     if (columns.some(c => c.name === column)) continue;
     try {
-      await dbExec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+      await dbExec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     } catch (error) {
       if (!/duplicate column name/i.test(error.message)) throw error;
     }
@@ -121,11 +122,22 @@ async function applyMigrations() {
       // Another PM2 worker may have completed the same migration.
       if (!/duplicate column name/i.test(error.message)) throw error;
     }
+    // Only pre-migration rows store the rejected checkout as deployed.
+    // A failed release can now have a successfully recovered deployment.
+    await dbRun(`UPDATE app_git_source SET pending_restart = deployed_commit, deployed_commit = NULL
+      WHERE pending_restart IS NULL AND last_error LIKE 'Restart failed:%'
+        AND deployed_commit IS NOT NULL`);
   }
-  // Earlier versions recorded the on-disk SHA even on a failed restart.
-  await dbRun(`UPDATE app_git_source SET pending_restart = deployed_commit, deployed_commit = NULL
-    WHERE pending_restart IS NULL AND last_error LIKE 'Restart failed:%'
-      AND deployed_commit IS NOT NULL`);
+  // Install after adding pending_restart on upgrades. Capture the attempted
+  // revision before finishGitSync clears it, including a recovered failure.
+  await dbExec(`CREATE TRIGGER IF NOT EXISTS record_git AFTER UPDATE OF last_status ON app_git_source
+    WHEN OLD.last_status = 'updating' AND NEW.last_status IN ('success','failed')
+    BEGIN
+      INSERT INTO deployment_history(app_id, kind, status, revision, message)
+      VALUES (NEW.app_id, 'git', CASE NEW.last_status WHEN 'success' THEN 'succeeded' ELSE 'failed' END,
+        CASE WHEN NEW.last_status = 'success' THEN NEW.deployed_commit ELSE OLD.pending_restart END,
+        substr(NEW.last_error, 1, 2000));
+    END`);
   const conflicts = await dbAll(`SELECT port FROM apps WHERE port IS NOT NULL
     GROUP BY port HAVING count(*) > 1`);
   if (!conflicts.length) {
@@ -150,11 +162,15 @@ const dbReady = initDatabase().catch(err => {
   process.exit(1);
 });
 
+const observations = `SELECT p.*, h.checked_at, h.ok, h.detail FROM process_observation p
+  LEFT JOIN http_observation h ON p.app_id = h.app_id`;
+
 // Query functions
 const queries = {
   // Apps queries
-  setHealth: (id, path, codes) => dbRun(
-    'UPDATE apps SET health_path = ?, health_codes = ? WHERE id = ?', [path, codes, id]
+  setHealth: (id, path, codes, rollback) => dbRun(
+    'UPDATE apps SET health_path = ?, health_codes = ?, auto_rollback = COALESCE(?, auto_rollback) WHERE id = ?',
+    [path, codes, rollback == null ? null : Number(rollback), id]
   ),
 
   // A failed jlist (-1) is not evidence of disappearance. Require two
@@ -168,8 +184,20 @@ const queries = {
        misses = CASE WHEN excluded.misses = 1 AND misses > 0 THEN 2 ELSE excluded.misses END`,
     [ts, online === null ? 1 : 0, JSON.stringify(online || [])]
   ),
-  getObservations: () => dbAll('SELECT * FROM process_observation'),
-  getObservation: id => dbGet('SELECT * FROM process_observation WHERE app_id = ?', [id]),
+  getObservations: () => dbAll(observations),
+  getObservation: id => dbGet(observations + ' WHERE p.app_id = ?', [id]),
+  getHealthTargets: () => dbAll(
+    `SELECT a.id, a.name, a.port, a.health_path, a.health_codes FROM apps a
+     WHERE a.status = 'running' AND a.health_path IS NOT NULL AND a.port IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM app_deploy_job WHERE app_id = a.id AND status = 'running')
+       AND NOT EXISTS (SELECT 1 FROM app_git_source WHERE app_id = a.id AND last_status = 'updating')`),
+  recordHealth: (app, ok, detail) => dbRun(
+    `INSERT OR REPLACE INTO http_observation(app_id, checked_at, ok, detail)
+     SELECT id, ?, ?, ? FROM apps WHERE id = ? AND status = 'running'
+       AND port = ? AND health_path = ? AND health_codes = ?`,
+    [Date.now(), Number(ok), String(detail), app.id, app.port, app.health_path, app.health_codes]),
+  getDeploymentHistory: id => dbAll(
+    'SELECT * FROM deployment_history WHERE app_id = ? ORDER BY id DESC LIMIT 30', [id]),
 
   getAllApps: () => dbAll('SELECT * FROM apps ORDER BY created_at DESC'),
 
@@ -438,10 +466,10 @@ const queries = {
 
   // Record the outcome of a claimed sync and release the claim. Omitted commit
   // values keep their stored value; synced_at only advances on success.
-  finishGitSync: (appId, { status, error, deployedCommit, remoteCommit, pauseUpdates = false } = {}) => dbRun(
+  finishGitSync: (appId, { status, error, deployedCommit, remoteCommit, pauseUpdates = false, recovered = false } = {}) => dbRun(
     `UPDATE app_git_source SET
        last_status = ?,
-       pending_restart = CASE WHEN ? = 'success' THEN NULL ELSE pending_restart END,
+       pending_restart = CASE WHEN ? THEN NULL ELSE pending_restart END,
        last_error = ?,
        previous_commit = CASE WHEN ? IS NOT NULL AND ? != deployed_commit THEN deployed_commit ELSE previous_commit END,
        auto_update = CASE WHEN ? THEN 0 ELSE auto_update END,
@@ -451,7 +479,7 @@ const queries = {
        sync_started_at = NULL,
        updated_at = CURRENT_TIMESTAMP
      WHERE app_id = ?`,
-    [status, status, error ?? null, deployedCommit ?? null, deployedCommit ?? null, pauseUpdates ? 1 : 0,
+    [status, status === 'success' || recovered ? 1 : 0, error ?? null, deployedCommit ?? null, deployedCommit ?? null, pauseUpdates ? 1 : 0,
       deployedCommit ?? null, remoteCommit ?? null, deployedCommit ?? null, appId]
   ),
 

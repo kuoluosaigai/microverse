@@ -1,3 +1,4 @@
+const { storageDir } = require('./app-storage');
 const AppManager = require('./app-manager');
 const ProcessManager = require('./process-manager');
 const NpmLifecycle = require('./npm-lifecycle');
@@ -200,6 +201,9 @@ class DeployManager {
         // ensureBuilt reports 'install'/'build' itself, only when each runs.
         await NpmLifecycle.ensureBuilt(appId, app.path, { logFile, onStep });
         const env = await NpmLifecycle.resolveEnv(appId, app.port);
+        if (config.deployment.runtimeDir) {
+          env.MICROVERSE_DATA_DIR = await storageDir(config.deployment.runtimeDir, app);
+        }
         report(DEPLOY_STEP.LAUNCH);
         launching = true;
         await ProcessManager.startProcess(app, { env });
