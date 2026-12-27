@@ -49,9 +49,9 @@ async function checkActions(remote, branch, sha, request = fetch) {
 
 // Send a small allow-listed payload. Logs, Git URLs and command output may
 // contain credentials and must never become part of a notification.
-async function notifyFailure({ app, sha, status, step }, request = fetch) {
+async function notifyFailure({ app, sha, status, step, deliveryId }, request = fetch) {
   console.warn('[update]', app || 'Microverse', status, step || '', sha?.slice(0, 8) || '');
-  return postNotification({ event: 'update_failed', app: app || null, sha, status, step }, request);
+  return postNotification({ event: 'update_failed', app: app || null, sha, status, step }, request, deliveryId);
 }
 
 async function notifyDisk(event, volume, freeMb, thresholdMb) {
@@ -59,11 +59,11 @@ async function notifyDisk(event, volume, freeMb, thresholdMb) {
   return postNotification({ event, volume, freeMb, thresholdMb }, fetch);
 }
 
-async function postNotification(payload, request) {
+async function postNotification(payload, request, deliveryId) {
   if (!automation.notifyUrl) return;
   const queue = require('./notifications');
   if (request !== fetch) return queue.deliver(payload, require('node:crypto').randomUUID(), request);
-  return queue.enqueue(payload);
+  return queue.enqueue(payload, Date.now(), fetch, deliveryId);
 }
 
 module.exports = { inWindow, checkActions, notifyFailure, notifyDisk, githubRepo };

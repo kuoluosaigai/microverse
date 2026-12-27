@@ -30,7 +30,7 @@ module.exports = async function recover(git, app, source, ctx, newSha, wasRunnin
     message += ' | Auto-updates paused';
   }
   await queries.finishGitSync(app.id, {
-    status: 'failed', error: message, recovered, pauseUpdates: recover
+    status: 'failed', attemptedCommit: newSha, error: message, recovered, pauseUpdates: recover
   });
-  return { status: 'failed', deployedCommit: previous, error: message };
+  return { status: 'failed', attemptedCommit: newSha, deployedCommit: previous, error: message };
 };

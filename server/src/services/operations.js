@@ -177,7 +177,7 @@ async function report(now = Date.now()) {
     mirrorCheckedAt: deployment.snapshotMirror ? last?.mirrorCheckedAt : undefined,
     repairedAt: deployment.snapshotMirror ? last?.repairedAt : undefined, repairs: last?.repairCount || 0,
     restores: last?.restoreCount || 0, restoreFailures: last?.restoreFailures || 0,
-    verifiedAt: last?.verifiedAt, bundleAt: deployment.recoveryBundle ? last?.bundleAt : undefined,
+    verifiedAt: last?.verifiedAt, verifiedSavedAt: last?.verifiedSavedAt, bundleAt: deployment.recoveryBundle ? last?.bundleAt : undefined,
     mirror: !!deployment.snapshotMirror
   }, checkedAt: now };
 }

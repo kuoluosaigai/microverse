@@ -103,6 +103,11 @@ async function initDatabase() {
 // Idempotent: safe on fresh DBs (column already in schema) and existing DBs.
 async function applyMigrations() {
   for (const [table, column, type = 'TEXT'] of [
+    ['app_deploy_job', 'job_token'],
+    ['app_git_source', 'release_id'], ['app_git_source', 'attempted_sha'],
+    ['app_git_source', 'automatic', 'INTEGER NOT NULL DEFAULT 0'],
+    ['deployment_history', 'release_id'], ['deployment_history', 'phase'], ['deployment_history', 'trace'],
+    ['release_progress', 'release_id'], ['release_progress', 'job_token'],
     ['release_progress', 'trace'],
     ['scheduled_backup_status', 'revision'],
     ['apps', 'blue_green', 'INTEGER NOT NULL DEFAULT 0'],
@@ -132,16 +137,12 @@ async function applyMigrations() {
       WHERE pending_restart IS NULL AND last_error LIKE 'Restart failed:%'
         AND deployed_commit IS NOT NULL`);
   }
-  // Install after adding pending_restart on upgrades. Capture the attempted
-  // revision before finishGitSync clears it, including a recovered failure.
-  await dbExec(`CREATE TRIGGER IF NOT EXISTS record_git AFTER UPDATE OF last_status ON app_git_source
-    WHEN OLD.last_status = 'updating' AND NEW.last_status IN ('success','failed')
-    BEGIN
-      INSERT INTO deployment_history(app_id, kind, status, revision, message)
-      VALUES (NEW.app_id, 'git', CASE NEW.last_status WHEN 'success' THEN 'succeeded' ELSE 'failed' END,
-        CASE WHEN NEW.last_status = 'success' THEN NEW.deployed_commit ELSE OLD.pending_restart END,
-        substr(NEW.last_error, 1, 2000));
-    END`);
+  // Both history triggers are installed in one transaction. An upgrade
+  // can race another PM2 worker, so the SQL is safe to apply twice.
+  const history = await dbGet("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='finalize_release'");
+  if (!history) {
+    await dbExec(fs.readFileSync(path.join(__dirname, 'release-history.sql'), 'utf8'));
+  }
   // A preview updates the served checkout and pending SHA atomically.
   // Only a successful observation confirms the deployed SHA.
   await dbExec(`CREATE TRIGGER IF NOT EXISTS promote_checkout AFTER UPDATE OF promote_path ON app_git_source
@@ -229,11 +230,13 @@ const queries = {
      SELECT id, ?, ?, ? FROM apps WHERE id = ? AND status = 'running'
        AND port = ? AND health_path = ? AND health_codes = ?`,
     [Date.now(), Number(ok), String(detail), app.id, app.port, app.health_path, app.health_codes]),
-  getDeploymentHistory: id => dbAll(
+  getDeploymentHistory: async id => (await dbAll(
     `SELECT h.*, d.duration_ms AS durationMs, d.peak_cpu AS peakCpu, d.peak_memory AS peakMemory,
       (SELECT MAX(b.saved_at) FROM archive_revisions b WHERE b.app_id=h.app_id AND b.revision=h.revision) AS backupAt
       FROM deployment_history h LEFT JOIN deployment_stats d ON h.id=d.history_id
-      WHERE h.app_id=? ORDER BY h.id DESC LIMIT 30`, [id]),
+      WHERE h.app_id=? ORDER BY h.id DESC LIMIT 30`, [id])).map(
+      ({ release_id, trace, phase, ...row }) => ({ ...row, ...(release_id && { releaseId: release_id }),
+        ...(phase && { phase }), ...(trace && { trace: JSON.parse(trace) }) })),
   saveArchiveRevision: (id, at, revision) => dbRun(
     'INSERT OR REPLACE INTO archive_revisions(app_id,saved_at,revision) VALUES(?,?,?)', [id, at, revision]),
   reconcileArchives: (id, times) => dbRun(
@@ -338,8 +341,8 @@ const queries = {
   claimDeployJob: async ({ appId, kind, pid, logPath, staleMs }) => {
     const modifier = `-${Math.max(1, Math.floor(staleMs / 1000))} seconds`;
     const result = await dbRun(
-      `INSERT INTO app_deploy_job (app_id, kind, status, step, pid, started_at, log_path)
-            SELECT ?, ?, 'running', 'queued', ?, CURRENT_TIMESTAMP, ?
+      `INSERT INTO app_deploy_job (app_id, kind, status, step, pid, started_at, log_path, job_token)
+            SELECT ?, ?, 'running', 'queued', ?, CURRENT_TIMESTAMP, ?, lower(hex(randomblob(16)))
             WHERE NOT EXISTS (SELECT 1 FROM release_cleanup WHERE app_id=? AND owner IS NOT NULL)
        ON CONFLICT(app_id) DO UPDATE
           SET kind = excluded.kind,
@@ -348,6 +351,7 @@ const queries = {
               message = NULL,
               pid = excluded.pid,
               started_at = CURRENT_TIMESTAMP,
+              job_token = excluded.job_token,
               log_path = excluded.log_path,
               finished_at = NULL
         WHERE app_deploy_job.status IN ('succeeded', 'failed')
@@ -528,17 +532,18 @@ const queries = {
   // Exclusive cross-worker sync claim: succeeds only when no other sync holds
   // a fresh claim. A claim older than staleMs is considered abandoned (crashed
   // worker) and may be stolen.
-  claimGitSync: async (appId, staleMs) => {
+  claimGitSync: async (appId, staleMs, automatic = false) => {
     const modifier = `-${Math.max(1, Math.floor(staleMs / 1000))} seconds`;
     const result = await dbRun(
       `UPDATE app_git_source
-          SET last_status = 'updating', sync_started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+          SET last_status = 'updating', sync_started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP,
+              release_id=lower(hex(randomblob(16))), attempted_sha=NULL, automatic=?
         WHERE app_id = ?
           AND NOT EXISTS (SELECT 1 FROM release_cleanup WHERE app_id=app_git_source.app_id AND owner IS NOT NULL)
           AND (last_status != 'updating'
                OR sync_started_at IS NULL
                OR sync_started_at < datetime('now', ?))`,
-      [appId, modifier]
+      [Number(automatic), appId, modifier]
     );
     return result.changes > 0;
   },
@@ -549,20 +554,21 @@ const queries = {
 
   // Record the outcome of a claimed sync and release the claim. Omitted commit
   // values keep their stored value; synced_at only advances on success.
-  finishGitSync: (appId, { status, error, deployedCommit, remoteCommit, pauseUpdates = false, recovered = false, promotePath = null } = {}) => dbRun(
+  finishGitSync: (appId, { status, error, deployedCommit, remoteCommit, pauseUpdates = false, recovered = false, promotePath = null, attemptedCommit = null } = {}) => dbRun(
     `UPDATE app_git_source SET
-       last_status = ?, promote_path = ?,
+       last_status = ?, promote_path = ?, attempted_sha = ?,
        pending_restart = CASE WHEN ? THEN NULL ELSE pending_restart END,
        last_error = ?,
        previous_commit = CASE WHEN ? IS NOT NULL AND ? != deployed_commit THEN deployed_commit ELSE previous_commit END,
-       auto_update = CASE WHEN ? THEN 0 ELSE auto_update END,
+       auto_update = CASE WHEN ? OR (last_status='updating' AND automatic=1 AND ?='failed')
+                          THEN 0 ELSE auto_update END,
        deployed_commit = COALESCE(?, deployed_commit),
        remote_commit = COALESCE(?, remote_commit),
        synced_at = CASE WHEN ? IS NOT NULL THEN CURRENT_TIMESTAMP ELSE synced_at END,
        sync_started_at = NULL,
        updated_at = CURRENT_TIMESTAMP
      WHERE app_id = ?`,
-    [status, promotePath, status === 'success' || recovered ? 1 : 0, error ?? null, deployedCommit ?? null, deployedCommit ?? null, pauseUpdates ? 1 : 0,
+    [status, promotePath, attemptedCommit, status === 'success' || recovered ? 1 : 0, error ?? null, deployedCommit ?? null, deployedCommit ?? null, pauseUpdates ? 1 : 0, status,
       deployedCommit ?? null, remoteCommit ?? null, deployedCommit ?? null, appId]
   ),
 

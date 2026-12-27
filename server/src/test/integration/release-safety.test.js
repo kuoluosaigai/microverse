@@ -239,3 +239,97 @@ test('configured capacity reserve prevents launch and captures preflight data', 
   assert.ok(row.trace.stages[0].end);
   assert.equal((await queries.getAppById(id)).path, app.path);
 });
+
+for (const phase of ['observing', 'reverted', 'blocked']) {
+  test('a committed failure followed by a crash at ' + phase + ' keeps one outcome', async t => {
+    const { app, id, dirs, read } = await fixture(t, 'failure-' + phase);
+    await queries.claimDeployJob({ appId: id, kind: 'pull', pid: 733331, staleMs: 60000 });
+    await queries.claimGitSync(id, 60000, true);
+    const source = await queries.getAppGitSource(id);
+    await progress.begin(app, source, dirs.green);
+    const sha = 'e'.repeat(40);
+    await progress.phase(id, 'observing', { sha });
+    await progress.preview(app, dirs.green, sha);
+    const restored = phase !== 'blocked';
+    await queries.finishGitSync(id, { status: 'failed', error: 'Candidate failed', attemptedCommit: sha,
+      recovered: restored, pauseUpdates: true, promotePath: restored ? app.path : null });
+    if (phase !== 'observing') await progress.phase(id, phase, { final: true });
+    const removed = [];
+    t.mock.method(PM, 'getAllProcessStatus', async () => [{ name: app.name + '.green', pid: 7 }]);
+    t.mock.method(PM, 'deleteProcess', async name => removed.push(name));
+    const jobs = require('../../services/deploy-jobs');
+    const boot = () => jobs.reconcileOnBoot({ isPidAlive: () => false, onInterrupted: BG.recoverInterrupted });
+    await boot();
+    assert.equal((await boot()).converged, 0);
+    assert.equal(await read(), restored ? 200 : 204);
+    assert.deepEqual(removed, restored ? [app.name + '.green'] : []);
+    const history = await queries.getDeploymentHistory(id);
+    assert.equal(history.length, 1);
+    assert.equal(history[0].releaseId, source.release_id);
+    assert.equal(history[0].phase, restored ? 'reverted' : 'blocked');
+    assert.equal(history[0].revision, sha);
+    assert.equal((await queries.getDeployJob(id)).message, 'Candidate failed');
+    assert.equal((await queries.getAppGitSource(id)).last_error, 'Candidate failed');
+    assert.equal((await queries.rejectedRevision(id)).revision, sha);
+  });
+}
+
+test('incomplete capacity samples warn by default and cannot satisfy a disk reserve', async t => {
+  const { app } = await fixture(t, 'partial-estimate');
+  const { capacity, footprint } = require('../../services/release-capacity');
+  const old = config.deployment.reserveDisk;
+  t.after(() => { config.deployment.reserveDisk = old; });
+  await fs.writeFile(path.join(app.path, 'one'), '1');
+  await fs.writeFile(path.join(app.path, 'two'), '2');
+  assert.equal((await footprint(app.path, 1)).partial, true);
+  t.mock.method(fs, 'opendir', async () => { throw new Error('cannot read directory'); });
+  config.deployment.reserveDisk = 0;
+  const estimate = await capacity(app);
+  assert.equal(estimate.partial, true);
+  assert.equal(estimate.warning, true);
+  assert.equal(estimate.blocked, false);
+  config.deployment.reserveDisk = 1;
+  assert.equal((await capacity(app)).blocked, true);
+});
+
+test('install and build headroom is checked again and stored with the right release', async t => {
+  const { app, id, dirs } = await fixture(t, 'headroom');
+  const { capacity, track } = require('../../services/release-capacity');
+  const old = config.deployment.reserveDisk;
+  t.after(() => { config.deployment.reserveDisk = old; });
+  config.deployment.reserveDisk = 128;
+  let free = 500;
+  t.mock.method(fs, 'statfs', async () => ({ bavail: free, bsize: 1024 ** 2 }));
+  const begin = async () => {
+    assert.ok(await queries.claimGitSync(id, 60000, true));
+    const source = await queries.getAppGitSource(id);
+    await progress.begin(app, source, dirs.green);
+    const trace = track(id, source.release_id);
+    await trace.check(app);
+    return trace;
+  };
+  const first = await begin();
+  first.mark('install');
+  free = 300;
+  await first.checkpoint('install');
+  await first.finish();
+  await queries.finishGitSync(id, { status: 'success', deployedCommit: 'd'.repeat(40) });
+  await progress.phase(id, 'healthy', { final: true });
+  const estimate = await capacity(app);
+  assert.equal(estimate.recentMb, 200);
+  assert.equal(estimate.blocked, true);
+  free = 500;
+  const second = await begin();
+  second.mark('build');
+  free = 100;
+  await assert.rejects(second.checkpoint('build'), { code: 'CAPACITY' });
+  await second.finish();
+  await progress.phase(id, 'failed', { final: true });
+  await queries.finishGitSync(id, { status: 'failed', error: 'low space' });
+  const [latest, earlier] = await queries.getDeploymentHistory(id);
+  assert.notEqual(latest.releaseId, earlier.releaseId);
+  assert.equal(earlier.trace.diskDropMb, 200);
+  assert.equal(latest.trace.capacity.stoppedAfter, 'build');
+  assert.equal(latest.trace.stages.at(-1).freeDiskMb, 100);
+  assert.equal(await queries.rejectedRevision(id), undefined);
+});

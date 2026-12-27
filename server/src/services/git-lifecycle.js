@@ -434,7 +434,7 @@ class GitLifecycle {
   static async sync(app, { rollbackCommit = null, expectedSha = null, reason = 'manual', logFile = null, onStep = null } = {}) {
     // null (NOT {}): with no job context the ensureBuilt call sites below
     // must receive exactly the arguments they received before Task 9.
-    const ctx = app.blue_green ? { logFile, onStep, reason } : logFile || onStep ? { logFile, onStep } : null;
+    const ctx = app.blue_green || reason === 'webhook' ? { logFile, onStep, reason } : logFile || onStep ? { logFile, onStep } : null;
     const source = await db().queries.getAppGitSource(app.id);
     if (!source) {
       return { status: 'failed', deployedCommit: null, error: 'Not a Git-sourced app' };
@@ -472,7 +472,7 @@ class GitLifecycle {
    * @param {{ logFile: string|null, onStep: ((step: string) => void)|null }|null} [ctx] deploy-job context (see sync)
    */
   static async syncAttempt(app, ctx = null) {
-    if (!(await db().queries.claimGitSync(app.id, config.git.staleSyncMs))) {
+    if (!(await db().queries.claimGitSync(app.id, config.git.staleSyncMs, ctx?.reason === 'webhook'))) {
       return { status: 'busy', deployedCommit: null, error: null };
     }
 
@@ -608,8 +608,9 @@ class GitLifecycle {
           message += ' | Rebuild failed: ' + rebuildError.message;
         }
       }
-      await db().queries.finishGitSync(app.id, { status: 'failed', error: message });
-      return { status: 'failed', deployedCommit: source.deployed_commit, error: message };
+      const attemptedCommit = prevSha ? newSha : null;
+      await db().queries.finishGitSync(app.id, { status: 'failed', error: message, attemptedCommit });
+      return { status: 'failed', deployedCommit: source.deployed_commit, error: message, attemptedCommit };
     }
 
     // Static sites serve directly from the updated tree without a PM2 restart.

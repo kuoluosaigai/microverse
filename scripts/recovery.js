@@ -2,18 +2,11 @@
 // Offline only. Never attach an imported database to the running platform.
 // Paths inside a bundle are computed locally, never taken from its inventory.
 const fs = require('node:fs/promises');
-const { createReadStream } = require('node:fs');
-const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { withDatabase, verifyDatabase } = require('../server/src/services/snapshots');
+const { digest, inventoryDigest, verifyImage, withDatabase, verifyDatabase } = require('../server/src/services/snapshots');
+const { revisions } = require('./recovery-revisions');
 const { isValidAppName } = require('../server/src/utils/validate-app-name');
 const { isPathSafe, getAppsDir } = require('../server/src/utils/path-helper');
-
-async function digest(file) {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
-  return hash.digest('hex');
-}
 
 async function walk(dir, visit, prefix = '', exporting = false) {
   for (const name of (await fs.readdir(dir)).sort()) {
@@ -59,7 +52,7 @@ async function inspect(db) {
   return withDatabase(db, async query => {
     if ((await query('PRAGMA foreign_key_check')).length) throw new Error('Broken database references');
     if (!(await query('SELECT id FROM users LIMIT 1')).length) throw new Error('Missing administrator');
-    const apps = await query('SELECT id, name, path FROM apps ORDER BY id');
+    const apps = await query('SELECT id, name, path, deploy_type FROM apps ORDER BY id');
     if (apps.some(a => !isValidAppName(a.name) || !Number.isSafeInteger(a.id))) throw new Error('Invalid app record');
     return apps;
   });
@@ -83,6 +76,10 @@ async function exportBundle(dest, config) {
     await withDatabase(config.database.path, query => query('VACUUM INTO ?', [db]));
     await fs.chmod(db, 0o600);
     const apps = await inspect(db);
+    const records = await revisions(db, apps);
+    if (runtime && apps.some(a => a.deploy_type === 'npm') && !(await fs.stat(runtime)).isDirectory()) {
+      throw Error('Managed runtime root is unavailable');
+    }
     await fs.mkdir(path.join(dest, 'apps'));
     await fs.mkdir(path.join(dest, 'runtime'));
     for (const app of apps) {
@@ -96,26 +93,32 @@ async function exportBundle(dest, config) {
         if (present) await copyTree(source, path.join(dest, 'runtime', key));
       }
     }
-    const manifest = { version: 1, files: await inventory(dest) };
+    const manifest = { version: 2, revisions: records, files: await inventory(dest) };
     await fs.writeFile(path.join(dest, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600, flag: 'wx' });
-    return apps.length;
+    // Refuse to publish if a checkout changed while it was being copied.
+    return verifyBundle(dest);
   });
 }
 
 async function verifyBundle(source) {
   const files = await inventory(source);
   const manifest = JSON.parse(await fs.readFile(path.join(source, 'manifest.json'), 'utf8'));
-  if (manifest.version !== 1 || JSON.stringify(files) !== JSON.stringify(manifest.files)) {
+  if (![1, 2].includes(manifest.version) || JSON.stringify(files) !== JSON.stringify(manifest.files)) {
     throw new Error('Bundle integrity check failed');
   }
   const apps = await inspect(path.join(source, 'platform.sqlite'));
   for (const app of apps) {
     if (!(await fs.stat(path.join(source, 'apps', app.name))).isDirectory()) throw new Error('Missing app directory');
   }
+  const records = await revisions(path.join(source, 'platform.sqlite'), apps, path.join(source, 'apps'));
+  if (manifest.version === 2 && JSON.stringify(records) !== JSON.stringify(manifest.revisions)) {
+    throw Error('Bundle revision inventory mismatch');
+  }
   return apps.length;
 }
 
-async function restore(source, dest, databaseOnly = false) {
+async function restore(source, dest, databaseOnly = false, expected) {
+  if (databaseOnly && expected) await verifyImage(source, expected);
   if (databaseOnly) await inspect(source);
   else await verifyBundle(source);
   if (isPathSafe(dest, source)) throw new Error('Destination must be outside the source');
@@ -138,7 +141,7 @@ async function restore(source, dest, databaseOnly = false) {
     await withDatabase(db, async query => {
       await query('BEGIN IMMEDIATE');
       const tables = new Set((await query("SELECT name FROM sqlite_master WHERE type='table'")).map(row => row.name));
-      for (const name of ['release_cleanup', 'rejected_revisions', 'job_samples', 'archive_revisions', 'release_progress', 'release_slots', 'release_directories', 'app_deploy_job', 'app_deploy_state', 'process_observation',
+      for (const name of ['release_cleanup', ...(databaseOnly ? ['rejected_revisions'] : []), 'job_samples', 'archive_revisions', 'release_progress', 'release_slots', 'release_directories', 'app_deploy_job', 'app_deploy_state', 'process_observation',
         'http_observation', 'metrics', 'app_update_status', 'scheduled_backup_status']) {
         if (tables.has(name)) await query('DELETE FROM ' + name);
       }
@@ -153,7 +156,12 @@ async function restore(source, dest, databaseOnly = false) {
       await query("UPDATE app_git_source SET auto_update=0,last_status='idle',sync_started_at=NULL,last_error=NULL" + clear);
       await query('COMMIT');
     }, true);
-    await inspect(db);
+    if (databaseOnly && expected &&
+        (await inventoryDigest(db) !== expected.inventory || await digest(source) !== expected.sha256)) {
+      throw Error('Restored snapshot does not match its recorded inventory');
+    }
+    const verified = await inspect(db);
+    if (!databaseOnly) await revisions(db, verified, appsDir);
     const settings = { DB_PATH: db, APPS_DIR: appsDir, APP_RUNTIME_ROOT: runtime,
       SESSION_DB_PATH: path.join(dest, 'sessions.sqlite'), SELF_UPDATE_AUTO: 'false', GIT_POLL_ENABLED: 'false' };
     await fs.writeFile(path.join(dest, 'paths.env'),
@@ -182,7 +190,7 @@ async function main([command, source, dest, key]) {
   }
   if (!source || !['export', 'verify', 'restore', 'restore-db'].includes(command) ||
       (command.startsWith('restore') && !dest)) {
-    throw new Error('Usage: npm run recovery -- export <new-dir> | verify <bundle> | restore <bundle> <new-dir> | restore-db <snapshot.sqlite> <new-dir> | keygen <new-key> | seal <bundle> <new-file> <key> | verify-sealed <file> <key> | restore-sealed <file> <new-dir> <key>');
+    throw new Error('Usage: npm run recovery -- export <new-dir> | verify <bundle> | restore <bundle> <new-dir> | restore-db <snapshot.sqlite> <new-dir> [snapshot-status.json] | keygen <new-key> | seal <bundle> <new-file> <key> | verify-sealed <file> <key> | restore-sealed <file> <new-dir> <key>');
   }
   const src = path.resolve(source);
   if (command === 'export') {
@@ -191,7 +199,17 @@ async function main([command, source, dest, key]) {
   } else if (command === 'verify') {
     console.log('Verified apps:', await verifyBundle(src));
   } else {
-    const count = await restore(src, path.resolve(dest), command === 'restore-db');
+    let expected;
+    if (command === 'restore-db') {
+      if (key) {
+        const status = JSON.parse(await fs.readFile(path.resolve(key), 'utf8'));
+        expected = status.image;
+        if (!expected || expected.savedAt !== status.savedAt) throw Error('Invalid snapshot reference');
+      } else {
+        console.warn('No snapshot reference supplied. Snapshot freshness cannot be verified.');
+      }
+    }
+    const count = await restore(src, path.resolve(dest), command === 'restore-db', expected);
     console.log('Restored stopped apps:', count, 'Review paths.env, credentials, external storage and port mappings before use.');
     if (command === 'restore-db') console.log('Metadata only. Restore application files and runtime data separately.');
   }

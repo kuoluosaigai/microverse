@@ -75,9 +75,8 @@ async function attempt(query, id, now, request) {
   return state;
 }
 
-async function enqueue(payload, now = Date.now(), request = fetch) {
+async function enqueue(payload, now = Date.now(), request = fetch, id = randomUUID()) {
   if (!config.automation.notifyUrl) return 'disabled';
-  const id = randomUUID();
   try {
     return await withQueue(async query => {
       // A recovery supersedes any queued low-space alert for that volume.
@@ -86,7 +85,7 @@ async function enqueue(payload, now = Date.now(), request = fetch) {
           AND state='pending' AND json_extract(payload,'$.volume')=?`, [destination(), payload.volume]);
       }
       await query(`INSERT INTO delivery(id,destination,payload,state,created,updated,due)
-        VALUES (?,?,?,'pending',?,?,?)`, [id, destination(), JSON.stringify(payload), now, now, now]);
+        VALUES (?,?,?,'pending',?,?,?) ON CONFLICT(id) DO NOTHING`, [id, destination(), JSON.stringify(payload), now, now, now]);
       await query(`DELETE FROM delivery WHERE id IN (SELECT id FROM delivery
         WHERE state!='pending' ORDER BY created DESC LIMIT -1 OFFSET 50)`);
       return attempt(query, id, now, request);

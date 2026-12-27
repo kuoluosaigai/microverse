@@ -210,24 +210,32 @@ test('live releases show the serving SHA, retry status and matching backup in hi
       items: [], disks: [], checkedAt: now,
       snapshots: { count: 3, keep: 7, hours: 24, savedAt: now, verifiedAt: now },
       releases: [{ id: 1, name: 'demo', color: 'green', phase: 'observing', confirmed: 'a'.repeat(40),
-        previous: 'a'.repeat(40), candidate: 'b'.repeat(40), status: 'running', started: now - 5000,
+        previous: 'a'.repeat(40), candidate: 'b'.repeat(40), archiveRevision: 'c'.repeat(40),
+        archiveAt: now, status: 'running', started: now - 5000,
         deadline: now + 25000, peakCpu: 17.5, peakMemory: 1048576, connections: 4, remaining: 2 }],
       deliveries: [{ event: 'update_failed', app: 'demo', state: 'pending', attempts: 1, updated: now, due: now + 15000 }],
     },
   })
   await page.route('**/api/apps/1/history', route => route.fulfill({ json: { success: true, data: [
     { id: 1, kind: 'git', finished_at: '2026-01-01 12:00:00', status: 'succeeded',
-      revision: 'a'.repeat(40), durationMs: 12000, backupAt: now },
+      revision: 'a'.repeat(40), durationMs: 12000, backupAt: now, releaseId: '42'.repeat(16), phase: 'healthy',
+      trace: { diskDropMb: 220, stages: [{ name: 'install', at: now - 800, end: now, freeDiskMb: 750, freeMemoryMb: 310 }] } },
   ] } }))
   const release = page.locator('.release-overview')
   assert.match(await release.innerText(), /接流观察中/)
   assert.match(await release.locator('.slot-green').innerText(), /bbbbbbbb/)
+  assert.match(await release.innerText(), /cccccccc/)
   assert.match(await release.locator('.release-numbers').innerText(), /17.5%/)
   await page.getByRole('button', { name: /待处理事项 · 0/ }).click()
   assert.match(await page.locator('.delivery-log').innerText(), /待重试/)
   await page.getByText('最近恢复验证', { exact: false }).waitFor()
   await release.locator('.release-head button').click()
   await page.getByText('microverse-' + now + '.zip').waitFor()
+  const history = page.locator('.release-list')
+  assert.match(await history.innerText(), /#42424242/)
+  await history.locator('summary').click()
+  assert.match(await history.innerText(), /最大增幅 · 220 MiB/)
+  assert.match(await history.innerText(), /剩余磁盘 750 MiB/)
 })
 
 test('a healthy observation is not a restart prompt or an issue, and timeline is readable on mobile', async t => {
@@ -241,13 +249,15 @@ test('a healthy observation is not a restart prompt or an issue, and timeline is
     issues: { items: [], disks: [], snapshots: { count: 1, keep: 7 }, checkedAt: now,
       releases: [{ id: 1, name: 'chat', phase: 'observing', color: 'green', status: 'running',
         candidate: 'b'.repeat(40), previous: 'a'.repeat(40), started: now - 5000, deadline: now + 25000,
-        trace: { stages: [{ name: 'launch', at: now - 2500, end: now - 1500, memoryMb: 512, cpu: 17 }] } }],
+        trace: { capacity: { partial: true, warning: true, diskMb: 3200, checkoutMb: 35, memoryMb: 800 },
+          stages: [{ name: 'launch', at: now - 2500, end: now - 1500, memoryMb: 512, cpu: 17 }] } }],
     },
   })
   await page.setViewportSize({ width: 390, height: 850 })
   const row = page.locator('.app-row')
   assert.match(await row.innerText(), /接流观察中/)
   assert.doesNotMatch(await row.innerText(), /待启动|更新反向代理/)
+  assert.match(await page.locator('.release-capacity').innerText(), /扫描不完整/)
   await page.locator('.release-trace summary').click()
   assert.match(await page.locator('.release-trace ol').innerText(), /512 MiB/)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))

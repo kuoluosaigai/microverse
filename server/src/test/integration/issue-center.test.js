@@ -126,3 +126,22 @@ test('log source selection is scoped to a blue/green app and its owned slots', a
   await agent.get(url + 'other').expect(400);
   await agent.get(url + 'green').expect(404);
 });
+
+test('a resumed failed release uses the original notification delivery key', async t => {
+  const { automation } = require('../../config');
+  const queue = require('../../services/notifications');
+  const original = automation.notifyUrl;
+  t.after(() => { automation.notifyUrl = original; });
+  automation.notifyUrl = 'https://notify.example.test/resume';
+  const keys = [];
+  const send = async (_, init) => {
+    keys.push(init.headers['Idempotency-Key']);
+    return { ok: true };
+  };
+  const payload = { event: 'update_failed', app: 'test', status: 'failed', step: 'observation' };
+  const releaseId = 'a'.repeat(32);
+  await queue.enqueue(payload, 100, send, releaseId);
+  await queue.enqueue(payload, 200, send, releaseId);
+  assert.deepEqual(keys, [releaseId]);
+  assert.equal((await queue.history()).length, 1);
+});

@@ -33,6 +33,7 @@ export default function ReleaseStatus({ report, onDialog }) {
       return <article key={row.id}>
         <div className="release-head">
           <strong>{row.name}</strong>
+          {row.releaseId && <code title={row.releaseId}>#{row.releaseId.slice(0, 8)}</code>}
           <span className="release-phase">{t('release.' + phase)}</span>
           {!!row.cleanupAttempts && <span role="status">{t('release.cleanup', {
             attempts: row.cleanupAttempts, time: new Date(row.retryAt).toLocaleTimeString(),
@@ -47,6 +48,9 @@ export default function ReleaseStatus({ report, onDialog }) {
             <code className={'slot-' + row.color}>{row.color} · {serving?.slice(0, 8) || '—'}</code></span>
           {other && other !== serving && <span>{t(changed || ['draining', 'healthy'].includes(phase)
             ? 'release.previous' : 'release.candidate')} <code>{other.slice(0, 8)}</code></span>}
+          {row.archiveRevision && <span title={new Date(row.archiveAt).toLocaleString()}>
+            {t('release.lastArchive')} <code>{row.archiveRevision.slice(0, 8)}</code>
+          </span>}
           {row.connections != null && <span>{t('release.connections', { active: row.connections, old: row.remaining })}</span>}
         </div>
         <ReleaseNumbers item={row} now={now} />
@@ -57,22 +61,27 @@ export default function ReleaseStatus({ report, onDialog }) {
   </section>
 }
 
-function ReleaseTimeline({ trace, now }) {
+export function ReleaseTimeline({ trace, now }) {
   const { t } = useTranslation()
   const capacity = trace.capacity
   return <>
     {capacity && <div className={'release-capacity' + (capacity.warning ? ' accent' : '')}>
       <span>{t('release.capacity', { ...capacity, workerMb: capacity.workerMb ?? '—',
         checkoutMb: (capacity.partial ? '≥' : '') + capacity.checkoutMb })}</span>
-      {capacity.warning && <strong> · {t(capacity.blocked ? 'release.blockedCapacity' : 'release.lowCapacity')}</strong>}
+      {!!capacity.recentMb && <span> · {t('release.recentDisk', { mb: capacity.recentMb })}</span>}
+      {capacity.partial && <strong> · {t('release.partial')}</strong>}
+      {capacity.blocked && <strong> · {t('release.blockedCapacity')}</strong>}
+      {capacity.warning && !capacity.partial && !capacity.blocked && <strong> · {t('release.lowCapacity')}</strong>}
     </div>}
     <details className="release-trace">
       <summary>{t('release.timeline')}</summary>
+      {trace.diskDropMb != null && <div>{t('release.diskDrop', { mb: trace.diskDropMb })}</div>}
       <ol>{trace.stages.map((step, index) => (
         <li key={index}>
           <span>{t(['release.' + step.name, 'appCard.deploy.step.' + step.name])}</span>
           <span>{(Math.max(0, (step.end || now) - step.at) / 1000).toFixed(1)} s</span>
           <span>{step.cpu != null && 'CPU ' + step.cpu + '% · '}{step.memoryMb ?? '—'} MiB</span>
+          {step.freeDiskMb != null && <span>{t('release.freeAfter', step)}</span>}
         </li>
       ))}</ol>
     </details>
@@ -88,6 +97,7 @@ export function ContinuityStatus({ report }) {
       <span>{t('release.local', { hours: data.hours })} · {when(data.savedAt)}</span>
       {data.mirror && <span>{t('issues.mirror')} · {when(data.mirroredAt)}</span>}
       <span>{t('release.verified')} · {when(data.verifiedAt)}</span>
+      {data.verifiedSavedAt && <span>{t('release.restoredSnapshot')} · {when(data.verifiedSavedAt)}</span>}
       {data.mirror && <span>{t('release.inspection', { n: data.repairs || 0 })} · {when(data.mirrorCheckedAt)}</span>}
       {data.restores != null && <span>{t('release.restoreCounts', data)}</span>}
       {data.bundleAt && <span>{t('release.bundle')} · {when(data.bundleAt)}</span>}

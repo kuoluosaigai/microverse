@@ -5,7 +5,7 @@ const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { deployment, database } = require('../config');
 const { publish, read } = require('../utils/atomic-json');
-const { withDatabase, verifyDatabase, listSnapshots, prune, mirror, mirrorTarget } = require('./snapshots');
+const { digest, inventoryDigest: inventory, verifyImage, withDatabase, verifyDatabase, listSnapshots, prune, mirror, mirrorTarget } = require('./snapshots');
 
 const statusFile = dir => path.join(path.dirname(dir), 'snapshot-status.json');
 const copyDatabase = (source, dest) => withDatabase(source, query => query('VACUUM INTO ?', [dest]));
@@ -35,11 +35,11 @@ async function lock(dir) {
 
 async function replicate(dir, name, status, now, options) {
   if (options.snapshotMirror) {
-    const result = await mirror(path.join(dir, name), options.snapshotMirror, options);
+    const result = await mirror(path.join(dir, name), options.snapshotMirror, options, status.image);
     status.sameDevice = result.sameDevice;
     status.mirroredAt = now;
     status.mirrorCheckedAt = now;
-    status.mirrorBytes = (await fs.stat(path.join(dir, name))).size;
+    status.mirrorBytes = status.image.bytes;
     status.mirrorFile = name;
     status.mirrorError = false;
   }
@@ -65,8 +65,13 @@ async function create(dir, source, { now = Date.now(), copy = copyDatabase, opti
       await fs.chmod(temp, 0o600);
       if (!(await fs.stat(temp)).size) throw new Error('Empty snapshot');
       await verifyDatabase(temp);
+      // Save an independent reference before publishing either copy. A
+      // same-sized older SQLite file can pass quick_check and restore cleanly.
+      const image = { name, savedAt: now, bytes: (await fs.stat(temp)).size,
+        sha256: await digest(temp), inventory: await inventory(temp) };
       await fs.rename(temp, file);
       status.savedAt = now;
+      status.image = image;
       await replicate(dir, name, status, now, options);
       return { file, rotationFailed: status.outcome === 'rotation' };
     } finally { await publish(statusFile(dir), status); }
@@ -76,26 +81,18 @@ async function create(dir, source, { now = Date.now(), copy = copyDatabase, opti
   }
 }
 
-// Compare persisted login records and proxy bindings without using credentials
-// for a real session or starting any application code.
-async function inventory(file) {
-  return withDatabase(file, async query => JSON.stringify([
-    await query('SELECT id,username,password_hash FROM users ORDER BY id'),
-    await query('SELECT id,name,deploy_type FROM apps ORDER BY id'),
-    await query('SELECT host,target_type,target_port,target_app_id FROM proxy_routes ORDER BY host')
-  ]));
-}
-
 // Run the same restore as the operator CLI. A supplied migration bundle
 // also verifies the app and runtime files against its manifest.
-async function rehearse(dir, source, databaseOnly = true) {
+async function rehearse(dir, source, databaseOnly = true, expected) {
   const scratch = await fs.mkdtemp(path.join(dir, '.restore-'));
   const target = path.join(scratch, 'instance');
   try {
     const count = await require('../../../scripts/recovery').restore(source, target, databaseOnly);
     const before = databaseOnly ? source : path.join(source, 'platform.sqlite');
     const restored = path.join(target, 'platform.sqlite');
-    if (await inventory(before) !== await inventory(restored)) throw new Error('Restored metadata mismatch');
+    if (expected && await digest(source) !== expected.sha256) throw Error('Snapshot changed during recovery');
+    const reference = expected ? expected.inventory : await inventory(before);
+    if (reference !== await inventory(restored)) throw new Error('Restored metadata mismatch');
     await withDatabase(restored, async query => {
       const rows = await query("SELECT count(*) AS n FROM apps WHERE status='stopped' AND port IS NULL");
       if (rows[0].n !== count || (await query('SELECT 1 FROM app_git_source WHERE auto_update=1')).length) {
@@ -116,13 +113,16 @@ async function inspectMirror(dir, status, options, deep = false) {
   if (!image.isFile() || name !== status.mirrorFile || image.size !== status.mirrorBytes) {
     throw new Error('Missing or changed snapshot image');
   }
-  if (deep) await verifyDatabase(file);
+  if (!status.image || status.image.name !== name || status.image.savedAt !== status.savedAt) {
+    throw Error('Missing snapshot reference');
+  }
+  if (deep) await verifyImage(file, status.image);
   return target;
 }
 
-async function checkReplica(dir, status, options, now) {
+async function checkReplica(dir, status, options, now, drill) {
   const latest = filename(status.savedAt);
-  const deep = status.mirrorError || !status.mirrorCheckedAt || now - status.mirrorCheckedAt >= 6 * 3600000;
+  const deep = drill || status.mirrorError || !status.mirrorCheckedAt || now - status.mirrorCheckedAt >= 6 * 3600000;
   try {
     await inspectMirror(dir, status, options, deep);
     if (deep) status.mirrorCheckedAt = now;
@@ -134,10 +134,8 @@ async function checkReplica(dir, status, options, now) {
     try {
       // A later repair must not overwrite a good copy with damaged local data.
       const local = path.join(dir, latest);
-      await verifyDatabase(local);
-      if (status.mirrorFile === latest && (await fs.stat(local)).size !== status.mirrorBytes) {
-        throw new Error('Local snapshot changed');
-      }
+      if (status.image?.name !== latest || status.image.savedAt !== status.savedAt) throw Error('Wrong snapshot reference');
+      await verifyImage(local, status.image);
       await replicate(dir, latest, status, now, options);
       status.repairedAt = now;
       status.repairCount = (status.repairCount || 0) + 1;
@@ -149,7 +147,7 @@ async function checkReplica(dir, status, options, now) {
 
 async function run(dir, source = database.path, now = Date.now(), options = deployment) {
   const previous = await read(statusFile(dir));
-  if (!previous?.savedAt || now - previous.savedAt >= options.snapshotHours * 3600000 ||
+  if (!previous?.savedAt || !previous.image || now - previous.savedAt >= options.snapshotHours * 3600000 ||
       !(await listSnapshots(dir)).includes(filename(previous.savedAt))) {
     await create(dir, source, { now, options });
   }
@@ -157,15 +155,16 @@ async function run(dir, source = database.path, now = Date.now(), options = depl
   try {
     const status = await read(statusFile(dir));
     const latest = filename(status.savedAt);
-    if (options.snapshotMirror) await checkReplica(dir, status, options, now);
-    if (status.verifiedAt && month(status.verifiedAt) === month(now) &&
-        (!options.recoveryBundle || (status.bundleAt && month(status.bundleAt) === month(now)))) return;
+    const drill = !status.verifiedAt || month(status.verifiedAt) !== month(now) ||
+      (options.recoveryBundle && (!status.bundleAt || month(status.bundleAt) !== month(now)));
+    if (options.snapshotMirror) await checkReplica(dir, status, options, now, drill);
+    if (!drill) return;
     const local = path.join(dir, latest);
     try {
       const image = options.snapshotMirror ?
         path.join((await mirrorTarget(local, options.snapshotMirror, options)).dir, latest) : local;
-      await rehearse(dir, image);
-      status.verifiedAt = now;
+      if (!options.snapshotMirror) await verifyImage(image, status.image);
+      await rehearse(dir, image, true, status.image);
       if (options.recoveryBundle) {
         const bundle = await fs.realpath(options.recoveryBundle);
         if (options.recoveryKey) {
@@ -174,6 +173,8 @@ async function run(dir, source = database.path, now = Date.now(), options = depl
         } else await rehearse(dir, bundle, false);
         status.bundleAt = now;
       }
+      status.verifiedAt = now;
+      status.verifiedSavedAt = status.savedAt;
       status.restoreFailed = false;
       status.restoreCount = (status.restoreCount || 0) + 1;
     } catch (error) {

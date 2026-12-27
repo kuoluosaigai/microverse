@@ -2,7 +2,37 @@
 const sqlite = require('sqlite3');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
+const { createReadStream } = require('node:fs');
+
+async function digest(file) {
+  const hash = createHash('sha256');
+  for await (const bytes of createReadStream(file)) hash.update(bytes);
+  return hash.digest('hex');
+}
+
+// Compare persisted login records and proxy bindings without using credentials
+// for a real session or starting any application code.
+async function inventoryDigest(file) {
+  return withDatabase(file, async query => {
+    // The detached updater can also snapshot databases predating proxy routes.
+    const tables = new Set((await query("SELECT name FROM sqlite_master WHERE type='table'")).map(t => t.name));
+    const rows = [
+      tables.has('users') ? await query('SELECT id,username,password_hash FROM users ORDER BY id') : [],
+      tables.has('apps') ? await query('SELECT id,name,deploy_type FROM apps ORDER BY id') : [],
+      tables.has('proxy_routes') ? await query('SELECT host,target_type,target_port,target_app_id FROM proxy_routes ORDER BY host') : []
+    ];
+    return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  });
+}
+
+async function verifyImage(file, expected) {
+  const info = await fs.lstat(file);
+  if (!info.isFile() || !expected || info.size !== expected.bytes || await digest(file) !== expected.sha256) {
+    throw Error('Snapshot content mismatch');
+  }
+  await verifyDatabase(file);
+}
 
 async function withDatabase(file, action, writable = false) {
   const db = await new Promise((resolve, reject) => {
@@ -69,13 +99,14 @@ async function mirrorTarget(file, destination, options = {}) {
   return { dir, sameDevice, device: volume.dev };
 }
 
-async function mirror(file, destination, options) {
+async function mirror(file, destination, options, expected) {
   const { dir, device, sameDevice } = await mirrorTarget(file, destination, options);
   const temp = path.join(dir, '.' + randomUUID() + '.part');
   try {
     await fs.copyFile(file, temp, fs.constants.COPYFILE_EXCL);
     await fs.chmod(temp, 0o600);
-    await verifyDatabase(temp);
+    if (expected) await verifyImage(temp, expected);
+    else await verifyDatabase(temp);
     const checked = await mirrorTarget(file, destination, options);
     if (checked.dir !== dir || checked.device !== device) throw new Error('Snapshot volume changed');
     await fs.rename(temp, path.join(dir, path.basename(file)));
@@ -85,4 +116,4 @@ async function mirror(file, destination, options) {
   }
 }
 
-module.exports = { withDatabase, verifyDatabase, listSnapshots, prune, mirror, mirrorTarget };
+module.exports = { digest, inventoryDigest, verifyImage, withDatabase, verifyDatabase, listSnapshots, prune, mirror, mirrorTarget };

@@ -48,10 +48,12 @@ async function syncApp(id, webhook = false) {
     if (result.status === 'failed') {
       terminal = { ok: false, message: result.error };
       await queries.setGitAutoUpdate(id, false);
-      const revision = sha || current.remote_commit;
-      if (!['capacity', 'cleanup'].includes(result.step) && /^[0-9a-f]{40}$/.test(revision)) await queries.rejectRevision(id, revision);
+      // A webhook names the event, not necessarily the fetched commit. The
+      // outcome transaction records and quarantines the actual attempt.
+      const binding = await queries.getAppGitSource(id);
       await record('paused');
-      await policy.notifyFailure({ app: app.name, sha: sha || source.remote_commit, status: 'failed', step: result.step || 'git' });
+      await policy.notifyFailure({ app: app.name, sha: result.attemptedCommit || undefined,
+        status: 'failed', step: result.step || 'git', deliveryId: binding?.release_id });
       return;
     }
     const latest = await queries.getAppGitSource(id);

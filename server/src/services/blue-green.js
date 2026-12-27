@@ -2,7 +2,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 const config = require('../config');
-const { queries, dbRun } = require('../db');
+const { queries } = require('../db');
+const { recoverSettled } = require('./release-recovery');
 const cleanup = require('./release-cleanup');
 const { getAppDir, getAppsDir, getProjectRoot } = require('../utils/path-helper');
 const Git = require('./git-lifecycle');
@@ -60,43 +61,7 @@ async function stop(app) {
 // The database transaction decides which worker survived an interrupted
 // promotion. Never infer the live color from PM2 process order or uptime.
 async function recoverInterrupted({ app_id: id, pid }) {
-  // Once Git has committed the target, taking a second Git claim would
-  // append a false failure to history. Reclaim only the interrupted job.
-  const release = await progress.current(id);
-  if (release && ['observing', 'draining', 'healthy'].includes(release.phase) && release.target_sha) {
-    const resumed = await dbRun(`UPDATE app_deploy_job SET status='running',pid=?,
-      finished_at=NULL,message=NULL WHERE app_id=? AND kind='pull' AND pid=? AND status='failed'
-      AND EXISTS (SELECT 1 FROM apps a JOIN app_git_source g ON g.app_id=a.id
-        JOIN release_progress r ON r.app_id=a.id WHERE a.id=? AND a.path=r.target_dir AND r.started=?
-        AND a.blue_green=1 AND a.status='running' AND g.deployed_commit=r.target_sha
-        AND g.pending_restart IS NULL AND g.last_status IN ('success','update_available')
-        AND r.started>=unixepoch(app_deploy_job.started_at)*1000)`,
-    [process.pid, id, pid, id, release.started]);
-    if (resumed.changes) {
-      const app = await queries.getAppById(id);
-      let ok = false;
-      try {
-        const slot = (await queries.releaseSlots(id)).find(s => s.path === app.path);
-        if (!await healthy(app, slot?.port) || !await healthy(app, app.port)) return;
-        await cleanup.retire(app, release.base_dir, 800);
-        await progress.phase(id, 'healthy', { final: true });
-        const binding = await queries.getAppGitSource(id);
-        const pending = !!(binding?.auto_update && binding.remote_commit && binding.remote_commit !== release.target_sha);
-        await queries.recordUpdateCheck(id, pending ? 'queued' : 'current', pending);
-        ok = true;
-      } finally {
-        await queries.finishDeployJob(id, { pid: process.pid, status: ok ? 'succeeded' : 'failed',
-          step: ok ? 'done' : undefined, message: ok ? null : 'Confirmed release needs inspection' });
-        if (!ok) {
-          await queries.setGitAutoUpdate(id, false);
-          await queries.recordUpdateCheck(id, 'paused');
-          await progress.phase(id, 'interrupted', { final: true });
-          await notifyFailure({ app: app.name, sha: release.target_sha, status: 'failed', step: 'recovery' });
-        }
-      }
-      return;
-    }
-  }
+  if (await recoverSettled(id, pid)) return;
   if (!(await queries.claimInterruptedRelease(id, pid)).changes) return;
   try {
     const app = await queries.getAppById(id);
@@ -231,9 +196,9 @@ async function deploy(app, source, ctx = {}) {
   await progress.begin(app, source, dir);
   let sha;
   let switched = false;
-  const trace = require('./release-capacity').track(app.id);
+  const trace = require('./release-capacity').track(app.id, source.release_id);
   const { onStep } = ctx;
-  ctx = { ...ctx, onStep: step => { trace.mark(step); onStep?.(step); } };
+  ctx = { ...ctx, afterStep: trace.checkpoint, onStep: step => { trace.mark(step); onStep?.(step); } };
   try {
     await trace.check(app);
     await removeProcesses([candidate]);
@@ -252,10 +217,12 @@ async function deploy(app, source, ctx = {}) {
       return { status: 'up-to-date', deployedCommit: sha, error: null };
     }
     await progress.phase(app.id, 'building', { sha });
+    await trace.checkpoint('checkout');
     ctx.onStep?.(DEPLOY_STEP.VALIDATE);
     const validation = require('./app-manager').validateCheckout({ ...app, path: dir });
     if (!validation.valid) throw new Error(validation.message);
     await launch(app, dir, ctx);
+    await trace.checkpoint('launch', true);
     ctx.onStep?.(DEPLOY_STEP.PROXY);
     if ((await PM.getProcessStatus(app.name)).status !== 'online') throw new Error('Gateway offline');
     const deadline = Date.now() + config.deployment.observeMs;
@@ -286,16 +253,16 @@ async function deploy(app, source, ctx = {}) {
     await trace.finish();
     if (switched) return rejectTraffic(app, dir, sha, error.message, ctx);
     if (error.code === 'CAPACITY') {
-      await progress.phase(app.id, 'failed', { final: true });
+      if (sha) await cleanup.retire(app, dir);
+      await progress.phase(app.id, 'failed', { sha, final: true });
       await queries.finishGitSync(app.id, { status: 'failed', error: error.message });
       return { status: 'failed', step: 'capacity', error: error.message };
     }
     await cleanup.retire(app, dir);
     await progress.phase(app.id, 'failed', { sha, final: true }).catch(() => {});
     if (sha) {
-      if (!source.pending_restart) await queries.setPendingRestart(app.id, sha);
-      await queries.finishGitSync(app.id, { status: 'failed', error: error.message, recovered: !source.pending_restart });
-      return { status: 'failed', deployedCommit: source.deployed_commit, error: error.message };
+      await queries.finishGitSync(app.id, { status: 'failed', attemptedCommit: sha, error: error.message, recovered: !source.pending_restart });
+      return { status: 'failed', attemptedCommit: sha, deployedCommit: source.deployed_commit, error: error.message };
     }
     throw error;
   }
@@ -319,16 +286,17 @@ async function rejectTraffic(app, dir, sha, reason, ctx) {
   const error = reason + (restored ? ' | Restored previous release' : ' | Previous release unavailable') +
     ' | Auto-updates paused';
   await gateway.switchRoute(config.database.path, app.id, () => queries.finishGitSync(app.id, {
-    status: 'failed', error, recovered: restored, pauseUpdates: true,
+    status: 'failed', attemptedCommit: sha, error, recovered: restored, pauseUpdates: true,
     promotePath: restored ? app.path : null
   }));
   await queries.recordUpdateCheck(app.id, 'paused');
   await progress.phase(app.id, restored ? 'reverted' : 'blocked', { sha, final: true });
   if (restored) await cleanup.retire(app, dir, 800);
   if (ctx.reason !== 'webhook') {
-    await notifyFailure({ app: app.name, sha, status: 'failed', step: 'observation' });
+    const deliveryId = (await queries.getAppGitSource(app.id))?.release_id;
+    await notifyFailure({ app: app.name, sha, status: 'failed', step: 'observation', deliveryId });
   }
-  return { status: 'failed', error, deployedCommit: (await queries.getAppGitSource(app.id))?.deployed_commit, step: 'observation' };
+  return { status: 'failed', attemptedCommit: sha, error, deployedCommit: (await queries.getAppGitSource(app.id))?.deployed_commit, step: 'observation' };
 }
 
 module.exports = { start, stop, deploy, directories, workerName, recoverInterrupted };

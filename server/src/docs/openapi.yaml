@@ -89,13 +89,16 @@ paths:
       summary: Read outstanding release, backup and storage issues
       description: |
         Returns items with code, action, optional appId/name or volume, disks with freeMb and thresholdMb, and checkedAt in epoch milliseconds.
-        releases lists blue/green apps by color, phase, confirmed/previous/candidate SHA, started, deadline, finished,
+        releases lists blue/green apps by releaseId, color, phase, confirmed/previous/candidate SHA,
+        last scheduled archiveRevision and archiveAt when available, started, deadline, finished,
         connection counts, sampled peakCpu and peakMemory, and gateway counters including maxLookupMs and maxConnectMs when available.
         On a failed retirement, cleanup_pending includes an appId. Its release has cleanupAttempts and retryAt.
         Optional trace.capacity estimates free diskMb, memoryMb, checkoutMb and workerMb in MiB with partial, warning
-        and blocked flags. trace.stages gives name, at, end, cpu (percent) and memoryMb for host samples.
+        and blocked flags. recentMb is the largest observed disk use increase from up to five recent successes.
+        trace.diskDropMb records this attempt. trace.stages gives name, at, end, cpu (percent), memoryMb,
+        freeDiskMb and freeMemoryMb for host samples.
         snapshots includes count, keep, hours, savedAt, mirroredAt, verifiedAt, optional bundleAt,
-        mirrorCheckedAt, repairedAt, repairs, restores and restoreFailures.
+        verifiedSavedAt (snapshot used in the last successful drill), mirrorCheckedAt, repairedAt, repairs, restores and restoreFailures.
         deliveries contains up to ten sanitized events with app or volume, state, attempts, updated and due timestamps.
         All timestamps above use epoch milliseconds. Optional fields may be omitted when no measurement exists.
       security: [{ sessionAuth: [] }]
@@ -796,7 +799,10 @@ paths:
       tags: [Applications]
       operationId: getDeploymentHistory
       summary: List the most recent 30 launches and Git syncs with status and revision
-      description: Entries may include durationMs, peakCpu (percent), peakMemory (bytes) and backupAt (epoch ms of the latest retained scheduled ZIP for the revision).
+      description: |
+        Entries may include durationMs, peakCpu (percent), peakMemory (bytes) and backupAt (epoch ms of
+        the latest retained scheduled ZIP for the revision). Git attempts may include releaseId. Blue/green
+        entries also expose phase and trace using the same format as GET /system/issues.
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer } }
       responses:

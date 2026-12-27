@@ -3,7 +3,7 @@ import { Modal, Spin, Input, Checkbox, message } from 'antd'
 import { FolderFilled, FileOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import { getAppFiles, backupAppUrl, setAppHealth, measureBackup, getBackupStatus, getDeploymentHistory } from '../api/apps'
-import { ReleaseNumbers } from './ReleaseStatus'
+import { ReleaseNumbers, ReleaseTimeline } from './ReleaseStatus'
 import EnvModal from './EnvModal'
 import GitModal from './GitModal'
 import DeployLogDrawer from './DeployLogDrawer'
@@ -71,7 +71,11 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
                 {' · '}{item.kind === 'git' ? 'Git' : t('common.start')}
                 {item.revision && <code title={item.revision}> {item.revision.slice(0, 8)}</code>}
                 {' · '}{t(item.status === 'succeeded' ? 'common.success' : 'common.error')}
+                {item.releaseId && <code title={item.releaseId}> · #{item.releaseId.slice(0, 8)}</code>}
+                {item.phase && item.phase !== 'failed' && <span> · {t('release.' + item.phase)}</span>}
                 <ReleaseNumbers item={item} />
+                {item.trace && <ReleaseTimeline trace={item.trace}
+                  now={Date.parse(item.finished_at.replace(' ', 'T') + 'Z')} />}
                 {item.message && <div>{item.message}</div>}
               </li>
             ))}

@@ -4,8 +4,9 @@ const gateway = require('./gateway-state');
 
 const reset = id => dbRun('DELETE FROM release_progress WHERE app_id=?', [id]);
 const begin = (app, source, target) => dbRun(
-  `INSERT OR REPLACE INTO release_progress(app_id,base_dir,base_sha,target_dir,phase,started)
-    VALUES(?,?,?,?,'building',?)`, [app.id, app.path, source.deployed_commit, target, Date.now()]);
+  `INSERT OR REPLACE INTO release_progress(app_id,base_dir,base_sha,target_dir,phase,started,release_id,job_token)
+    VALUES(?,?,?,?,'building',?,?,(SELECT job_token FROM app_deploy_job WHERE app_id=? AND status='running'))`,
+  [app.id, app.path, source.deployed_commit, target, Date.now(), source.release_id || null, app.id]);
 const phase = (id, name, { sha = null, deadline = null, final = false } = {}) => dbRun(
   `UPDATE release_progress SET phase=?,target_sha=COALESCE(?,target_sha),deadline=?,finished=?
     WHERE app_id=?`, [name, sha, deadline, final ? Date.now() : null, id]);
@@ -35,9 +36,10 @@ async function preview(app, dir, sha) {
 
 async function summary() {
   const rows = await dbAll(`SELECT a.id, a.name, a.path, a.status, g.deployed_commit AS confirmed,
-    r.base_sha AS previous, r.target_sha AS candidate, r.phase, r.started, r.deadline, r.finished,
-    r.peak_cpu AS peakCpu, r.peak_memory AS peakMemory, s.port, r.trace, c.attempts AS cleanupAttempts, c.retry_at AS retryAt
+    r.release_id AS releaseId, r.base_sha AS previous, r.target_sha AS candidate, r.phase, r.started, r.deadline, r.finished,
+    b.revision AS archiveRevision, b.saved_at AS archiveAt, r.peak_cpu AS peakCpu, r.peak_memory AS peakMemory, s.port, r.trace, c.attempts AS cleanupAttempts, c.retry_at AS retryAt
     FROM apps a JOIN app_git_source g ON g.app_id=a.id
+    LEFT JOIN scheduled_backup_status b ON b.app_id=a.id
     LEFT JOIN release_progress r ON r.app_id=a.id
     LEFT JOIN release_cleanup c ON c.app_id=a.id
     LEFT JOIN release_slots s ON s.app_id=a.id AND s.path=a.path WHERE a.blue_green=1 ORDER BY a.name`);

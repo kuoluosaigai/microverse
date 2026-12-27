@@ -62,6 +62,17 @@ async function retire(app, dir, drain = 0) {
   await attempt(token, Math.min(800, drain));
 }
 
+// A crash after a failed removal must not reset the worker PID or its retry
+// counter. Reclaim only the interrupted owner's lease under the deploy claim.
+async function resume(app, dir) {
+  const [row] = await dbAll('SELECT token,owner FROM release_cleanup WHERE app_id=?', [app.id]);
+  if (!row) return retire(app, dir, 800);
+  if (row.owner && require('./deploy-jobs').isPidAlive(row.owner)) return;
+  const lease = await dbRun('UPDATE release_cleanup SET owner=? WHERE token=? AND owner IS ?',
+    [process.pid, row.token, row.owner]);
+  if (lease.changes) await attempt(row.token);
+}
+
 // A new pull may arrive before the next retry. Resolve any outstanding
 // retirement under its existing generation before replacing the progress row.
 // A changed PID needs inspection, even when the next candidate wants that slot.
@@ -96,4 +107,4 @@ function start() {
 }
 function stop() { clearInterval(timer); timer = null; }
 
-module.exports = { retire, ready, retry, start, stop, clear };
+module.exports = { retire, resume, ready, retry, start, stop, clear };

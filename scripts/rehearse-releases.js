@@ -83,13 +83,20 @@ const receiver = require('node:http').createServer(async (req, res) => {
   res.writeHead(204).end();
 });
 
-async function interruptDrain(id) {
+async function interruptRelease(id, phaseName) {
   const child = require('node:child_process').spawn(process.execPath, ['-e', `
     const progress = require('./server/src/services/release-progress');
+    if (process.env.STOP_PHASE === 'reverted') {
+      const preview = progress.preview;
+      progress.preview = async (...args) => {
+        await preview(...args);
+        require('node:fs').unlinkSync(require('node:path').join(args[1], 'ready.txt'));
+      };
+    }
     const phase = progress.phase;
     progress.phase = async (...args) => {
       await phase(...args);
-      if (args[1] === 'draining') process.exit(45);
+      if (args[1] === process.env.STOP_PHASE) process.exit(45);
     };
     require('./server/src/services/deploy-jobs').logDir = () => process.env.REHEARSAL_LOGS;
     require('./server/src/db').dbReady.then(() =>
@@ -97,13 +104,25 @@ async function interruptDrain(id) {
     ).then(() => process.exit(1));
   `], {
     cwd: path.join(__dirname, '..'), stdio: 'inherit',
-    env: { ...process.env, REHEARSAL_LOGS: Jobs.logDir(), REHEARSAL_ID: String(id) }
+    env: { ...process.env, REHEARSAL_LOGS: Jobs.logDir(), REHEARSAL_ID: String(id), STOP_PHASE: phaseName }
   });
   const [code] = await require('node:events').once(child, 'exit');
-  assert.equal(code, 45, 'release did not reach drain');
+  assert.equal(code, 45, 'release did not reach ' + phaseName);
   const bg = require('../server/src/services/blue-green');
   const result = await Jobs.reconcileOnBoot({ onInterrupted: bg.recoverInterrupted });
   assert.equal(result.converged, 1);
+  if (phaseName === 'reverted') {
+    assert.equal((await Jobs.reconcileOnBoot({ onInterrupted: bg.recoverInterrupted })).converged, 0);
+    const history = await queries.getDeploymentHistory(id);
+    const binding = await queries.getAppGitSource(id);
+    assert.equal(history[0].releaseId, binding.release_id);
+    assert.equal(history[0].phase, 'reverted');
+    assert.equal(history[0].revision, (await queries.rejectedRevision(id)).revision);
+    assert.match(binding.last_error, /Restored previous release/);
+    assert.equal(notifications.filter(item => item.sha === history[0].revision).length, 1);
+    console.log('Recovered interrupted rollback without duplicating history or the notification');
+    return;
+  }
   assert.equal((await queries.getDeployJob(id)).status, 'succeeded');
   assert.equal((await queries.getAppGitSource(id)).auto_update, 1);
   assert.ok((await queries.getDeploymentHistory(id)).every(item => item.status === 'succeeded'));
@@ -133,7 +152,7 @@ async function checkStaticRecovery() {
   fs.writeFileSync(path.join(fixture, 'ready.txt'), 'green');
   commit('commit', '-qam', 'New static release');
   const good = commit('rev-parse', 'HEAD');
-  await interruptDrain(app.id);
+  await interruptRelease(app.id, 'draining');
   assert.equal((await queries.getAppGitSource(app.id)).deployed_commit, good);
   assert.equal(await (await fetch(url)).text(), 'green');
   const before = await queries.getAppById(app.id);
@@ -157,7 +176,9 @@ async function checkStaticRecovery() {
     }
     return original.call(this, name);
   };
-  const job = scheduler.syncApp(app.id).finally(() => { PM.deleteProcess = original; });
+  // The delivery for the previous push reached us after HEAD had advanced.
+  await queries.setGitRemoteCommit(app.id, good);
+  const job = scheduler.syncApp(app.id, true).finally(() => { PM.deleteProcess = original; });
   const deadline = Date.now() + 30000;
   let live;
   do {
@@ -187,6 +208,19 @@ async function checkStaticRecovery() {
   assert.equal((await queries.getAppById(app.id)).path, before.path);
   assert.equal(await (await fetch(url)).text(), 'green');
   console.log('Reverted post-cutover failure and kept the confirmed SHA');
+  assert.equal((await queries.rejectedRevision(app.id)).revision, candidate);
+  assert.equal(notifications.filter(n => n.sha === candidate).length, 1);
+  await queries.setGitAutoUpdate(app.id, true);
+  const count = (await queries.getDeploymentHistory(app.id)).length;
+  await scheduler.syncApp(app.id);
+  assert.equal((await queries.getUpdateDiagnostics(app.id)).outcome, 'quarantined');
+  assert.equal((await queries.getDeploymentHistory(app.id)).length, count);
+  console.log('Verified delayed webhook quarantined only the failed checkout');
+  fs.writeFileSync(path.join(fixture, 'ready.txt'), 'crash-test');
+  commit('commit', '-qam', 'Crash immediately after rollback');
+  await interruptRelease(app.id, 'reverted');
+  assert.equal((await queries.getDeploymentHistory(app.id)).length, count + 1);
+  assert.equal(await (await fetch(url)).text(), 'green');
   await Deploy.stopApp(app.id);
   assert.equal((await queries.setHealth(app.id, '/ready.txt', '200', true, 0)).changes, 1);
   const next = await Deploy.deployApp(app.id);
@@ -270,6 +304,11 @@ async function run() {
     const timeline = release.trace.stages.map(s => s.name);
     for (const step of ['preflight','install','build','launch','observing','draining']) assert.ok(timeline.includes(step));
     assert.ok(release.trace.stages.every(s => s.end >= s.at));
+    const archived = (await queries.getDeploymentHistory(id))[0];
+    assert.equal(archived.releaseId, release.releaseId);
+    assert.equal(archived.phase, 'healthy');
+    assert.ok(archived.trace.stages.find(s => s.name === 'install').freeDiskMb > 0);
+    assert.ok(archived.trace.stages.find(s => s.name === 'build').freeMemoryMb > 0);
     console.log('Promoted green', stable, timeline.join('/'));
     // Break only the temporary clone. This build completes but cannot serve.
     fs.appendFileSync(path.join(repo, 'scripts/precompress.mjs'),
@@ -303,7 +342,7 @@ async function run() {
   assert.equal(notifications.filter(n => n.step === 'cleanup').length, 1);
   assert.deepEqual(notifications.filter(n => n.step !== 'cleanup').map(n => [n.event, n.app, n.status]), [
     ['update_failed', 'cross-chat', 'failed'], ['update_failed', 'static-check', 'failed'],
-    ['update_failed', 'static-check', 'failed']
+    ['update_failed', 'static-check', 'failed'], ['update_failed', 'static-check', 'failed']
   ]);
   console.log('Verified pause and failure notification for each rejected release');
   assert.equal((await PM.getAllProcessStatus()).length, 0);
