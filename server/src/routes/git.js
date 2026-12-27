@@ -33,6 +33,7 @@ function toSourceData(req, app, source) {
     webhookUrl: `${req.protocol}://${req.get('host')}/api/webhooks/github/${app.id}`,
     webhookSecret: source.webhook_secret,
     deployedCommit: source.deployed_commit,
+    ...(GitLifecycle.rollbackTarget(source) ? { rollbackCommit: GitLifecycle.rollbackTarget(source) } : {}),
     remoteCommit: source.remote_commit,
     syncedAt: source.synced_at,
     lastStatus: source.last_status,
@@ -230,11 +231,19 @@ router.post('/apps/:id/git/check', async (req, res, next) => {
 // case never 202s into a doomed job; if the webhook wins the claim in the
 // window after the job is already claimed, sync() reports 'busy' and the
 // workFn below converges the job to failed — the 202 cannot be revoked.
-router.post('/apps/:id/git/pull', async (req, res, next) => {
+router.post('/apps/:id/git/pull', runPull);
+router.post('/apps/:id/git/rollback', (req, res, next) => runPull(req, res, next, true));
+
+async function runPull(req, res, next, rollback = false) {
   try {
     const app = await AppManager.getAppById(req.params.id); // 404 'App not found'
     const source = await queries.getAppGitSource(app.id);
     if (!source) return sendError(res, 404, NO_SOURCE_MESSAGE);
+
+    const target = rollback && GitLifecycle.rollbackTarget(source);
+    if (rollback && (!target || req.body?.commit !== target)) {
+      return sendError(res, 409, 'No matching previous revision. Refresh the application.');
+    }
 
     // A live deploy job (start, or an earlier pull) owns this app's single
     // deploy lock; a second pull would double-launch the same minutes of
@@ -266,6 +275,7 @@ router.post('/apps/:id/git/pull', async (req, res, next) => {
     // 'busy'/'failed' must converge the row instead of succeeding quietly.
     DeployRunner.startBackground(app, DeployJobs.KINDS.PULL, claim.job, async (ctx) => {
       const result = await GitLifecycle.pull(app, {
+        ...(target ? { rollbackCommit: target } : {}),
         reason: 'manual',
         logFile: ctx.logFile,
         onStep: ctx.report
@@ -290,6 +300,6 @@ router.post('/apps/:id/git/pull', async (req, res, next) => {
     if (isClientGitError(error)) return sendError(res, 400, error.message);
     next(error);
   }
-});
+}
 
 module.exports = router;

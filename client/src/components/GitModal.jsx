@@ -362,14 +362,14 @@ function GitModal({ open, app, onClose, onChanged, afterClose }) {
     }
   }, [open, pulling, source, startPullPolling])
 
-  const pull = async () => {
+  const pull = async (commit) => {
     // Local re-entry guard only — true exclusion is the server's deploy-job
     // claim (a second pull answers 409), so never treat this as a lock.
     if (pulling) return
     setPulling(true)
     setPullFailed(false)
     try {
-      await pullAppGit(appId)
+      await pullAppGit(appId, commit)
       if (!openRef.current) return
       pullOwnerRef.current = 'job'
       startPullPolling()
@@ -520,18 +520,28 @@ function GitModal({ open, app, onClose, onChanged, afterClose }) {
                 </Button>
               </div>
 
-              <div style={{ display: 'flex', gap: 12, marginTop: 20 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 20 }}>
                 <Button onClick={check} loading={checking} disabled={busy}>
                   {t('git.check')}
                 </Button>
                 <Button
                   type="primary"
-                  onClick={pull}
+                  onClick={() => pull()}
                   loading={pulling}
                   disabled={busy || source.lastStatus === 'updating'}
                 >
                   {pulling ? t('git.pulling') : t('git.pull')}
                 </Button>
+                {source.rollbackCommit && (
+                  <Button danger disabled={busy || source.lastStatus === 'updating'}
+                    onClick={() => Modal.confirm({
+                      title: t('git.rollback', { sha: shortSha(source.rollbackCommit) }),
+                      content: t('git.rollbackHelp'),
+                      onOk: () => pull(source.rollbackCommit)
+                    })}>
+                    {t('git.rollback', { sha: shortSha(source.rollbackCommit) })}
+                  </Button>
+                )}
               </div>
 
               {pulling && pullJob?.step && (

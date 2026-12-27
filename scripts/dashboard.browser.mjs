@@ -72,3 +72,38 @@ test('failed refresh keeps data and filters, old deployment logs remain reachabl
   await page.locator('.app-row .sub .text-link').click()
   assert.match(await page.locator('.ant-drawer pre').innerText(), /saved log output/)
 })
+
+test('missing process stays visible under issues and HTTP checks can be saved', async t => {
+  const page = await openDashboard(t, { loggedIn: true, apps: [
+    { id: 1, name: 'checkout', status: 'missing', deploy_type: 'npm', lastSampleAt: Date.now() - 3600000 },
+    { id: 2, name: 'normal', status: 'stopped', deploy_type: 'npm' },
+  ] })
+  await page.locator('.list-tools input[type=checkbox]').check()
+  await page.getByText('进程未找到').waitFor()
+  assert.equal(await page.locator('.app-row').count(), 1)
+  assert.match(await page.locator('.app-row .metrics').innerText(), /上次采样/)
+  await page.locator('summary').click()
+  await page.getByRole('button', { name: '健康检查' }).click()
+  await page.getByPlaceholder('/health').fill('/ready')
+  const request = page.waitForRequest('**/api/apps/1/health')
+  await page.locator('.ant-modal-footer .ant-btn-primary').click()
+  assert.deepEqual((await request).postDataJSON(), { path: '/ready', codes: '200' })
+})
+
+test('rollback requires confirmation and sends the selected full SHA', async t => {
+  const page = await openDashboard(t, { loggedIn: true, apps: [
+    { id: 1, name: 'demo', deploy_type: 'npm', status: 'running' },
+  ] })
+  const commit = 'a'.repeat(40)
+  await page.route('**/api/apps/1/git', route => route.fulfill({ json: {
+    success: true, data: { url: 'https://github.com/o/r', branch: 'main', autoUpdate: true,
+      rollbackCommit: commit, deployedCommit: 'b'.repeat(40), webhookUrl: 'https://demo.test/hook', webhookSecret: 'example' }
+  } }))
+  await page.locator('summary').click()
+  await page.getByRole('button', { name: 'Git', exact: true }).click()
+  await page.getByRole('button', { name: /回退到 aaaa/ }).click()
+  await page.getByText(/暂停自动更新/).waitFor()
+  const request = page.waitForRequest('**/api/apps/1/git/rollback')
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click()
+  assert.deepEqual((await request).postDataJSON(), { commit })
+})

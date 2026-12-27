@@ -99,6 +99,13 @@
     "gitDisabled": "This app is bound to a Git repository and its files come from that repository. Unbind the Git source before uploading files."
   },
   "appCard": {
+    "backupScope": "Includes files and health settings. Reconnect Git and domains from the checklist. Back up symlinks, external databases and files outside the app separately.",
+    "health": "Health check",
+    "healthHelp": "Checked on the local port at start or restart. Use a read-only path without a domain or query. Leave blank for default checks.",
+    "healthPath": "HTTP path",
+    "healthCodes": "Accepted response codes (comma-separated)",
+    "healthError": "Could not save health check",
+    "lastSample": "Last sample",
     "latestDeploy": "Last deployment log",
     "more": "More actions",
     "download": "Download backup",
@@ -127,6 +134,8 @@
     "directoryEmpty": "Directory is empty",
     "loadDirectoryError": "Failed to load directory",
     "status": {
+      "missing": "Missing",
+      "unknown": "Unknown",
       "running": "Live",
       "stopped": "Idle"
     },
@@ -165,6 +174,8 @@
     }
   },
   "git": {
+    "rollback": "Roll back to {{sha}}",
+    "rollbackHelp": "Replace the checkout, rebuild and restart a running npm app. Success pauses auto-updates. External data and databases are not rolled back.",
     "title": "Git source",
     "url": "Repository URL",
     "branch": "Branch",
@@ -192,7 +203,7 @@
     "saveSuccess": "Git source saved",
     "rebindConfirmTitle": "Switch repository or branch?",
     "rebindConfirm": "The next start or update switches the worktree to the new repository/branch and overwrites repo-tracked files. Back up first.",
-    "pullSuccess": "Update pulled",
+    "pullSuccess": "Revision deployed",
     "pullFailed": "Update failed",
     "checkUpToDate": "Already up to date",
     "checkBehind": "Updates are available",
@@ -325,6 +336,11 @@
     }
   },
   "messages": {
+    "restoreGit": "Reconnect Git and update webhooks",
+    "restoreDomains": "Review and remap domains",
+    "restoreDefault": "Review root domain default",
+    "restoreEnv": "Re-enter environment variables",
+    "restoreVerify": "Verify external data and secrets, then start and test the application.",
     "appCreated": "Application created successfully",
     "appDeleted": "Application deleted successfully",
     "deployStarted": "Deploy job started — watch progress in the app row",

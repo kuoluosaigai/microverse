@@ -15,6 +15,7 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
   const { t } = useTranslation()
   const appConfig = useAppConfig()
   const isRunning = app.status === 'running'
+  const uncertain = app.status === 'unknown'
   // `deploy` is attached by the server to every list/detail app object; the
   // create-app response omits it entirely (undefined, not null) — stay
   // defensive.
@@ -124,7 +125,11 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
         )}
       </div>
       <div className="metrics">
-        {isRunning && app.metrics ? (
+        {app.lastSampleAt ? (
+          <span title={new Date(app.lastSampleAt).toLocaleString()}>
+            {t('appCard.lastSample')} {new Date(app.lastSampleAt).toLocaleTimeString()}
+          </span>
+        ) : isRunning && app.metrics ? (
           <span>{app.metrics.cpu.toFixed(1)}% · {memShort(app.metrics.memory)}</span>
         ) : (
           <span className="lbl">—</span>
@@ -140,7 +145,7 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
           : t(`appCard.status.${app.status}`)}
       </div>
       <div className="acts">
-        {isRunning ? (
+        {isRunning || uncertain ? (
           <button className="act" onClick={() => onStop(app.id)} disabled={deploying} title={busyTitle}>
             {t('appCard.stop')}
           </button>
@@ -197,6 +202,9 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
             >
               {t('appCard.git')}
             </button>
+            <button className="act" onClick={() => onDialog('health')} disabled={deploying}>
+              {t('appCard.health')}
+            </button>
             {appConfig?.proxyEnabled && isRunning && app.port && (
               <span className="default-toggle" title={busyTitle}>
                 <Switch
@@ -211,7 +219,7 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
             <button
               className="act"
               onClick={() => onDialog('delete')}
-              disabled={isRunning || deploying}
+              disabled={isRunning || uncertain || deploying}
               title={busyTitle}
             >
               {t('appCard.delete')}

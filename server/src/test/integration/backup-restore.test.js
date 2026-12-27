@@ -81,3 +81,33 @@ test('backup can omit managed variables and nested .env files', async () => {
   }
   await agent.delete('/api/apps/' + app.id).expect(200);
 });
+
+test('streamed restore preserves nested content, checks and a non-secret reconfiguration list', async () => {
+  const { queries } = require('../helpers/setup');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const AppManager = require('../../services/app-manager');
+  const app = await AppManager.createApp('moving', 'npm', { url: 'https://github.com/demo/repo' });
+  const source = await queries.getAppGitSource(app.id);
+  await AppManager.setAppEnv(app.id, [{ key: 'TOKEN', value: 'do-not-export' }]);
+  await queries.setHealth(app.id, '/ready', '204');
+  await queries.createProxyRoute({ host: 'demo.example.com', target_type: 'app', target_app_id: app.id });
+  const payload = require('node:crypto').randomBytes(1024 * 1024);
+  fs.mkdirSync(path.join(app.path, 'sub'));
+  fs.writeFileSync(path.join(app.path, 'sub', 'sample'), payload);
+  const bk = await agent.get('/api/apps/' + app.id + '/backup?includeEnv=false').responseType('blob').expect(200);
+  const AdmZip = require('adm-zip');
+  const text = new AdmZip(bk.body).readAsText('microverse-manifest.json');
+  assert.ok(!text.includes(source.webhook_secret) && !text.includes('do-not-export'));
+  await AppManager.deleteApp(app.id);
+  fs.rmSync(app.path, { recursive: true, force: true });
+  const restored = await agent.post('/api/apps/restore').attach('file', bk.body, 'backup.zip').expect(201);
+  const data = restored.body.data;
+  assert.equal(data.health_path, '/ready');
+  assert.equal(data.health_codes, '204');
+  assert.equal(data.checklist.git.url, source.url);
+  assert.deepEqual(data.checklist.domains, ['demo.example.com']);
+  assert.deepEqual(data.checklist.missingEnv, ['TOKEN']);
+  assert.deepEqual(fs.readFileSync(path.join(data.path, 'sub', 'sample')), payload);
+  assert.equal(await queries.getAppGitSource(data.id), undefined);
+});

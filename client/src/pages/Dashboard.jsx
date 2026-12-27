@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { message } from 'antd'
+import { message, Modal } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { startPolling } from '../utils/polling'
 import EditorialShell from '../components/EditorialShell'
@@ -110,8 +110,21 @@ function Dashboard() {
     e.target.value = '' // allow re-selecting the same file
     if (!file) return
     try {
-      await restoreApp(file)
-      message.success(t('messages.restoreDone'))
+      const restored = await restoreApp(file)
+      const tasks = restored.checklist
+      Modal.info({
+        title: t('messages.restoreDone'),
+        width: 530,
+        content: (
+          <ul style={{ overflowWrap: 'anywhere' }}>
+            {tasks?.git && <li>{t('messages.restoreGit')} {tasks.git.url} · {tasks.git.branch}</li>}
+            {tasks?.domains.length > 0 && <li>{t('messages.restoreDomains')} {tasks.domains.join(', ')}</li>}
+            {tasks?.wasDefault && <li>{t('messages.restoreDefault')}</li>}
+            {tasks?.missingEnv.length > 0 && <li>{t('messages.restoreEnv')} {tasks.missingEnv.join(', ')}</li>}
+            <li>{t('messages.restoreVerify')}</li>
+          </ul>
+        )
+      })
       await refreshApps()
     } catch (err) {
       message.error(err.response?.data?.error?.message || t('messages.restoreFailed'))
@@ -123,7 +136,7 @@ function Dashboard() {
   const suffix = runningCount ? ' ' + t('dashboard.runningSuffix', { count: runningCount }) : ''
 
   const visibleApps = apps.filter(app => {
-    const issue = app.git?.pending_restart || app.git?.last_status === 'failed' ||
+    const issue = ['unknown', 'missing'].includes(app.status) || app.lastSampleAt || app.git?.pending_restart || app.git?.last_status === 'failed' ||
       app.deploy?.status === 'failed' || (app.deploy?.status === 'succeeded' && app.deploy.message)
     return (!issuesOnly || issue) && app.name.toLowerCase().includes(query.trim().toLowerCase())
   })

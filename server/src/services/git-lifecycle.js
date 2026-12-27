@@ -352,6 +352,7 @@ class GitLifecycle {
 
     try {
       const commit = await this.fetchHead(app.path, source.branch);
+      await this.retainRevision(app, source, commit);
       await this.gitExec(['reset', '--hard', 'FETCH_HEAD'], { cwd: app.path });
       // -fd only: never -x, plus -e exclusions so node_modules and the per-app
       // nginx config/pid/logs survive the reset (the running nginx needs them).
@@ -385,7 +386,7 @@ class GitLifecycle {
    * @param {{ reason?: string, logFile?: string|null, onStep?: ((step: string) => void)|null }} [options]
    * @returns {Promise<{ status: 'busy'|'up-to-date'|'success'|'failed', deployedCommit: string|null, error: string|null }>}
    */
-  static async sync(app, { reason = 'manual', logFile = null, onStep = null } = {}) {
+  static async sync(app, { rollbackCommit = null, reason = 'manual', logFile = null, onStep = null } = {}) {
     void reason; // reserved for callers/logging; outcome is recorded in the DB row
     // null (NOT {}): with no job context the ensureBuilt call sites below
     // must receive exactly the arguments they received before Task 9.
@@ -394,6 +395,9 @@ class GitLifecycle {
     if (!source) {
       return { status: 'failed', deployedCommit: null, error: 'Not a Git-sourced app' };
     }
+
+    // Rollback is local and deliberate: never coalesce with newer remote heads.
+    if (rollbackCommit) return this.syncAttempt(app, { ...ctx, rollbackCommit });
 
     // A webhook may land on another worker while this sync builds. `setGitRemoteCommit`
     // records it without touching the fresh claim, so after a successful attempt we
@@ -439,6 +443,19 @@ class GitLifecycle {
     }
   }
 
+  static rollbackTarget(source) {
+    const commit = source.pending_restart ? source.deployed_commit : source.previous_commit;
+    return /^[0-9a-f]{40}$/.test(commit) ? commit : null;
+  }
+
+  // Shallow fetches do not retain the old commit as an ancestor. Protect it
+  // against git gc using a local, non-branch ref, never pushed to the remote.
+  static async retainRevision(app, source, next) {
+    const current = source.deployed_commit;
+    if (!current || current === next || !/^[0-9a-f]{40}$/.test(current)) return;
+    await this.gitExec(['update-ref', 'refs/microverse/previous', current], { cwd: app.path });
+  }
+
   /**
    * Body of a claimed sync. Callers must hold the claim.
    * @param {object} app
@@ -454,16 +471,20 @@ class GitLifecycle {
     // PM2 is the source of truth, but a PM2-less machine must not look stopped.
     const wasRunning = await this.isProcessRunning(app);
 
+    const target = ctx?.rollbackCommit;
     let newSha = null;
     let prevSha = null;
     try {
-      if (!this.hasRepo(app.path)) {
-        await this.ensureRepo(app.path, source);
+      if (target) {
+        if (target !== this.rollbackTarget(source)) throw new Error('Rollback target changed. Refresh the application.');
+        if (!this.hasRepo(app.path)) throw new Error('No local Git checkout to roll back');
+        await this.gitExec(['cat-file', '-e', target + '^{commit}'], { cwd: app.path });
+        newSha = target;
+      } else {
+        if (!this.hasRepo(app.path)) await this.ensureRepo(app.path, source);
+        await this.setRemote(app.path, source.url);
+        newSha = await this.fetchHead(app.path, source.branch);
       }
-      // A URL re-bind only updates the DB; re-point origin every time so an
-      // existing checkout never fetches from the previous remote.
-      await this.setRemote(app.path, source.url);
-      newSha = await this.fetchHead(app.path, source.branch);
 
       const head = await this.currentHead(app.path);
       const cleanMatch = head === newSha && await this.isWorktreeClean(app.path, app);
@@ -475,11 +496,12 @@ class GitLifecycle {
       // A clean checkout built during the previous attempt needs only the
       // failed restart. Dirty files or a newer remote still require a build.
       if (!(cleanMatch && source.pending_restart === newSha)) {
+        await this.retainRevision(app, source, newSha);
         prevSha = head;
-        await this.gitExec(['reset', '--hard', 'FETCH_HEAD'], { cwd: app.path });
+        await this.gitExec(['reset', '--hard', target || 'FETCH_HEAD'], { cwd: app.path });
         await this.gitExec(this.cleanArgs(app), { cwd: app.path });
         if (app.deploy_type === 'npm') {
-          await npmLifecycle().ensureBuilt(app.id, app.path, ctx || undefined);
+          await npmLifecycle().ensureBuilt(app.id, app.path, target ? { ...ctx, force: true } : ctx || undefined);
         }
       }
     } catch (err) {
@@ -513,16 +535,29 @@ class GitLifecycle {
       return { status: 'failed', deployedCommit: source.deployed_commit, error: message };
     }
 
+    // Static sites serve directly from the updated tree without a PM2 restart.
+    // Their configured URL must still be ready before we promote the commit.
+    if (wasRunning && app.deploy_type !== 'npm' && app.health_path) {
+      await db().queries.setPendingRestart(app.id, newSha);
+      try {
+        await processManager().waitUntilReady(app.name, app.port, undefined, app);
+      } catch (error) {
+        const message = 'Health check failed: ' + error.message;
+        await db().queries.finishGitSync(app.id, { status: 'failed', error: message });
+        return { status: 'failed', deployedCommit: source.deployed_commit, error: message };
+      }
+    }
+
     // Don't resurrect an intentionally stopped app. A previous restart failure
     // remains actionable even when PM2 no longer has a running process.
-    if (app.deploy_type === 'npm' && (wasRunning || source.pending_restart)) {
+    if (app.deploy_type === 'npm' && (wasRunning || (source.pending_restart && !target))) {
       const running = wasRunning && await this.isProcessRunning(app);
-      if (running || source.pending_restart) {
+      if (running || source.pending_restart || target) {
         await db().queries.setPendingRestart(app.id, newSha);
         try {
           if (!running) throw new Error('Application is offline. Start it to activate this revision.');
           try { ctx?.onStep?.(DEPLOY_STEP.LAUNCH); } catch { /* progress is advisory */ }
-          await processManager().restartProcess(app.name, app.port);
+          await processManager().restartProcess(app.name, app.port, app);
         } catch (err) {
           const message = 'Restart failed: ' + (err?.message || String(err));
           await db().queries.finishGitSync(app.id, { status: 'failed', error: message });
@@ -531,7 +566,9 @@ class GitLifecycle {
       }
     }
 
-    await db().queries.finishGitSync(app.id, { status: 'success', deployedCommit: newSha });
+    await db().queries.finishGitSync(app.id, {
+      status: 'success', deployedCommit: newSha, pauseUpdates: !!target
+    });
     return { status: 'success', deployedCommit: newSha, error: null };
   }
 

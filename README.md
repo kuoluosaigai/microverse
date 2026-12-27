@@ -28,6 +28,12 @@ Search the dashboard by name or filter for issues. Failed refreshes keep the las
 
 ### Deployment and recovery
 
+- The dashboard uses a shared PM2 observation. Two consecutive misses mark a running app as missing. A failed poll or three missed intervals indicate unknown status. Stale samples stay in history with a timestamp instead of being shown as live.
+- Under **More actions → Health check**, optionally set a local read-only HTTP path such as `/health` and accepted response codes such as `200,204`. Checks run on start, restart and updates to running static sites. They never follow redirects. Clear the path for default behavior.
+- **More actions → Git → Roll back** restores the previous local Git revision, or the last confirmed one after a failed activation. It overwrites the working tree, rebuilds npm apps and restarts previously running npm processes. Successful rollback pauses automatic updates until you re-enable them. Local Git objects are required. Back up databases, secrets and runtime data separately.
+- ZIP exports and restores stream one file at a time. Health settings are restored. Review the checklist for Git, webhook configuration, omitted variables and domains. Symlinks, webhook secrets and external data require separate handling. Restore into an empty directory with an unused app name. Uploads are limited by `MAX_FILE_SIZE`, extracted content by 20 times that limit and manifests by 4 MiB.
+
+
 - PM2 must report the process online. By default, launches and restarts also wait up to 15 seconds for TCP on the assigned loopback port. Set `APP_READY_TIMEOUT_MS` to 0 to disable the TCP probe for non-listening workers. The maximum is 120000 ms. TCP readiness does not verify application responses or external domain reachability. Proxy failures appear as warnings.
 - A failed Git restart retains the new checkout as pending. A clean retry at the same commit repeats activation without rebuilding. Start a stopped process explicitly. SQLite arbitrates competing port assignments. Existing duplicate ports produce an upgrade warning and are left intact for operator review.
 - Backups include managed environment values by default. Uncheck the export option to omit these, `.env` files and generated PM2 configs. Check other files for sensitive information before sharing.

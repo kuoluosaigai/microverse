@@ -37,6 +37,10 @@ api.interceptors.response.use(
   }
 )
 
+export const setAppHealth = async (id, path, codes) => {
+  await api.put(`/apps/${id}/health`, { path, codes })
+}
+
 /**
  * Get all applications
  */
@@ -121,8 +125,10 @@ export const checkAppGit = async (id) => {
  * the request returns 202 the moment the platform claims the job, so the
  * default 10s axios timeout applies again (a hang here is a real hang).
  */
-export const pullAppGit = async (id) => {
-  const response = await api.post(`/apps/${id}/git/pull`, {})
+export const pullAppGit = async (id, commit) => {
+  const response = commit
+    ? await api.post(`/apps/${id}/git/rollback`, { commit })
+    : await api.post(`/apps/${id}/git/pull`, {})
   return response.data.data
 }
 

@@ -63,7 +63,9 @@ function AppMetrics() {
     return poller.stop
   }, [id])
 
-  const latest = history.length > 0 ? history[history.length - 1] : null
+  const sample = history.at(-1)
+  const expired = sample && Date.now() - sample.ts > (app?.metricsMaxAge || 30000)
+  const latest = expired ? null : sample
 
   if (loadFailed) {
     return (
@@ -85,7 +87,8 @@ function AppMetrics() {
       </h1>
       <div className="lead">
         {t('appMetrics.lead')}
-        {stale && <span className="metrics-stale"> · {t('appMetrics.stale')}</span>}
+        {sample && <> · {t('appCard.lastSample')} {new Date(sample.ts).toLocaleString()}</>}
+        {(stale || expired) && <span className="metrics-stale"> · {t('appMetrics.stale')}</span>}
       </div>
 
       <div className="metrics-tiles">

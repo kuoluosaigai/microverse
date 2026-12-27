@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Modal, Spin, Checkbox, message } from 'antd'
+import { Modal, Spin, Input, Checkbox, message } from 'antd'
 import { FolderFilled, FileOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import { getAppFiles, backupAppUrl } from '../api/apps'
+import { getAppFiles, backupAppUrl, setAppHealth } from '../api/apps'
 import EnvModal from './EnvModal'
 import GitModal from './GitModal'
 import DeployLogDrawer from './DeployLogDrawer'
@@ -15,6 +15,9 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
   const [files, setFiles] = useState(null)
   const [deleteFiles, setDeleteFiles] = useState(false)
   const [includeEnv, setIncludeEnv] = useState(true)
+  const [path, setPath] = useState(app.health_path || '')
+  const [codes, setCodes] = useState(app.health_codes || '200')
+  const [saving, setSaving] = useState(false)
   const close = () => setOpen(false)
 
   useEffect(() => {
@@ -29,6 +32,33 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
       })
     return () => { active = false }
   }, [app.id, open, type, t])
+
+  if (type === 'health') {
+    const save = async () => {
+      setSaving(true)
+      try {
+        await setAppHealth(app.id, path.trim(), codes.trim())
+        close()
+        onRefresh()
+      } catch (err) {
+        message.error(err.response?.data?.error?.message || t('appCard.healthError'))
+      } finally {
+        setSaving(false)
+      }
+    }
+    return (
+      <Modal title={t('appCard.health')} open={open} afterClose={afterClose}
+        onOk={save} confirmLoading={saving} onCancel={close}>
+        <p>{t('appCard.healthHelp')}</p>
+        <label>{t('appCard.healthPath')}
+          <Input value={path} placeholder="/health" onChange={e => setPath(e.target.value)} allowClear />
+        </label>
+        <label>{t('appCard.healthCodes')}
+          <Input value={codes} disabled={!path.trim()} onChange={e => setCodes(e.target.value)} />
+        </label>
+      </Modal>
+    )
+  }
 
   if (type === 'env') {
     return <EnvModal appId={app.id} open={open} onCancel={close} afterClose={afterClose} />
@@ -104,6 +134,7 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
           close()
         }}
       >
+        <p>{t('appCard.backupScope')}</p>
         <p>{t('appCard.backupWarning')}</p>
         <Checkbox checked={includeEnv} onChange={e => setIncludeEnv(e.target.checked)}>
           {t('appCard.includeEnv')}

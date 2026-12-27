@@ -29,14 +29,14 @@ const router = express.Router();
 // Get all applications (with latest resource metrics attached)
 router.get('/apps', async (req, res, next) => {
   try {
-    const [apps, latest] = await Promise.all([
+    const [apps, latest, observations] = await Promise.all([
       AppManager.getAllApps(),
-      metricsSampler.getLatestByAppId()
+      metricsSampler.getLatestByAppId(),
+      queries.getObservations()
     ]);
-    const withMetrics = apps.map(app => ({
-      ...app,
-      metrics: latest.get(app.id) ?? null
-    }));
+    const byId = new Map(observations.map(row => [row.app_id, row]));
+    const withMetrics = apps.map(app =>
+      metricsSampler.describe(app, latest.get(app.id) ?? null, byId.get(app.id)));
 
     res.json({
       success: true,
@@ -54,7 +54,7 @@ router.get('/apps/:id', async (req, res, next) => {
 
     res.json({
       success: true,
-      data: { ...app, metrics: await metricsSampler.getLatest(app.name) }
+      data: metricsSampler.describe(app, await metricsSampler.getLatest(app.name), await queries.getObservation(app.id))
     });
   } catch (error) {
     if (error.message === 'App not found') {
@@ -110,18 +110,39 @@ router.get('/apps/:id/deploy', async (req, res, next) => {
   }
 });
 
+router.put('/apps/:id/health', async (req, res, next) => {
+  try {
+    const app = await AppManager.getAppById(req.params.id);
+    await DeployJobs.assertIdle(app.id, '修改健康检查');
+    let health;
+    try {
+      health = require('../services/readiness').validateHealth(req.body?.path, req.body?.codes);
+      if (typeof req.body?.path !== 'string') throw new Error('A path is required. Send an empty string to disable HTTP checks.');
+      if (health.path && !config.deployment.readyTimeoutMs) throw new Error('APP_READY_TIMEOUT_MS is disabled');
+    } catch (error) {
+      return res.status(400).json({ success: false, error: { message: error.message } });
+    }
+    await queries.setHealth(app.id, health.path, health.codes);
+    res.json({ success: true, data: health });
+  } catch (error) {
+    if (sendDeployConflict(res, error)) return;
+    if (error.message === 'App not found') return res.status(404).json({ success: false, error: { message: error.message } });
+    next(error);
+  }
+});
+
 // Download a backup zip of an app (files + manifest)
 router.get('/apps/:id/backup', async (req, res, next) => {
   try {
     const app = await AppManager.getAppById(req.params.id);
-    const { buffer, filename } = await BackupManager.createBackup(app, {
+    const { stream, filename } = await BackupManager.createBackup(app, {
       includeEnv: req.query.includeEnv !== 'false'
     });
     res.set({
       'Content-Type': 'application/zip',
       'Content-Disposition': `attachment; filename="${filename}"`
     });
-    res.send(buffer);
+    await require('node:stream/promises').pipeline(stream, res);
   } catch (error) {
     if (error.message === 'App not found') {
       return res.status(404).json({ success: false, error: { message: error.message } });
@@ -140,7 +161,7 @@ router.post('/apps/restore', (req, res, next) => {
       return res.status(400).json({ success: false, error: { message: 'No backup file provided' } });
     }
     try {
-      const app = await BackupManager.restoreBackup(req.file.buffer);
+      const app = await BackupManager.restoreBackup(req.file.path);
       res.status(201).json({ success: true, data: app });
     } catch (error) {
       const isClientError = ['Invalid backup file', 'Invalid app name', 'Invalid deploy_type', 'already exists', 'Unsafe zip entry path']
@@ -149,6 +170,9 @@ router.post('/apps/restore', (req, res, next) => {
         return res.status(400).json({ success: false, error: { message: error.message } });
       }
       next(error);
+    } finally {
+      await fs.promises.rm(req.restoreTemp, { recursive: true, force: true })
+        .catch(error => console.warn('Cannot remove restore temp directory:', error.message));
     }
   });
 });

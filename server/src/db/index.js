@@ -102,6 +102,17 @@ async function initDatabase() {
 // to an existing table, so each new column needs an ALTER guarded by presence.
 // Idempotent: safe on fresh DBs (column already in schema) and existing DBs.
 async function applyMigrations() {
+  for (const [table, column] of [
+    ['apps', 'health_path'], ['apps', 'health_codes'], ['app_git_source', 'previous_commit']
+  ]) {
+    const columns = await dbAll(`PRAGMA table_info(${table})`);
+    if (columns.some(c => c.name === column)) continue;
+    try {
+      await dbExec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    } catch (error) {
+      if (!/duplicate column name/i.test(error.message)) throw error;
+    }
+  }
   const gitCols = await dbAll('PRAGMA table_info(app_git_source)');
   if (!gitCols.some(c => c.name === 'pending_restart')) {
     try {
@@ -142,6 +153,24 @@ const dbReady = initDatabase().catch(err => {
 // Query functions
 const queries = {
   // Apps queries
+  setHealth: (id, path, codes) => dbRun(
+    'UPDATE apps SET health_path = ?, health_codes = ? WHERE id = ?', [path, codes, id]
+  ),
+
+  // A failed jlist (-1) is not evidence of disappearance. Require two
+  // consecutive successful observations before declaring a process missing.
+  observeProcesses: (ts, online) => dbRun(
+    `INSERT INTO process_observation(app_id, ts, misses)
+     SELECT id, ?, CASE WHEN ? THEN -1
+       WHEN name IN (SELECT value FROM json_each(?)) THEN 0 ELSE 1 END
+     FROM apps WHERE status = 'running'
+     ON CONFLICT(app_id) DO UPDATE SET ts = excluded.ts,
+       misses = CASE WHEN excluded.misses = 1 AND misses > 0 THEN 2 ELSE excluded.misses END`,
+    [ts, online === null ? 1 : 0, JSON.stringify(online || [])]
+  ),
+  getObservations: () => dbAll('SELECT * FROM process_observation'),
+  getObservation: id => dbGet('SELECT * FROM process_observation WHERE app_id = ?', [id]),
+
   getAllApps: () => dbAll('SELECT * FROM apps ORDER BY created_at DESC'),
 
   // SQLite serializes this conditional write across workers, including on
@@ -374,6 +403,7 @@ const queries = {
   resetGitSourceProgress: (appId) => dbRun(
     `UPDATE app_git_source SET
        deployed_commit = NULL,
+       previous_commit = NULL,
        pending_restart = NULL,
        remote_commit = NULL,
        synced_at = NULL,
@@ -408,18 +438,21 @@ const queries = {
 
   // Record the outcome of a claimed sync and release the claim. Omitted commit
   // values keep their stored value; synced_at only advances on success.
-  finishGitSync: (appId, { status, error, deployedCommit, remoteCommit } = {}) => dbRun(
+  finishGitSync: (appId, { status, error, deployedCommit, remoteCommit, pauseUpdates = false } = {}) => dbRun(
     `UPDATE app_git_source SET
        last_status = ?,
        pending_restart = CASE WHEN ? = 'success' THEN NULL ELSE pending_restart END,
        last_error = ?,
+       previous_commit = CASE WHEN ? IS NOT NULL AND ? != deployed_commit THEN deployed_commit ELSE previous_commit END,
+       auto_update = CASE WHEN ? THEN 0 ELSE auto_update END,
        deployed_commit = COALESCE(?, deployed_commit),
        remote_commit = COALESCE(?, remote_commit),
        synced_at = CASE WHEN ? IS NOT NULL THEN CURRENT_TIMESTAMP ELSE synced_at END,
        sync_started_at = NULL,
        updated_at = CURRENT_TIMESTAMP
      WHERE app_id = ?`,
-    [status, status, error ?? null, deployedCommit ?? null, remoteCommit ?? null, deployedCommit ?? null, appId]
+    [status, status, error ?? null, deployedCommit ?? null, deployedCommit ?? null, pauseUpdates ? 1 : 0,
+      deployedCommit ?? null, remoteCommit ?? null, deployedCommit ?? null, appId]
   ),
 
   // Advertise a new remote commit without clobbering a fresh in-flight sync.

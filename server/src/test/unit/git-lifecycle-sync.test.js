@@ -581,3 +581,53 @@ test('sync coalesces a webhook commit that landed mid-build (bounded retries)', 
   const content = fs.readFileSync(path.join(app.path, 'a.txt'), 'utf8');
   assert.equal(content, 'three');
 });
+
+test('local rollback survives gc, checks the expected target, and pauses automatic pulls', async () => {
+  const { app, src, appPath, prevSha } = await makeGitApp('rollback-local');
+  mock.method(ProcessManager, 'getProcessStatus', async () => onlineStatus());
+  const restart = mock.method(ProcessManager, 'restartProcess', async () => {});
+  mock.method(NpmLifecycle, 'ensureBuilt', async () => {});
+  await commitTo(src, 'two', 'two');
+  const next = await GitLifecycle.sync(app);
+  assert.equal(next.status, 'success');
+  const last = await queries.getAppGitSource(app.id);
+  assert.equal(last.previous_commit, prevSha);
+  await GitLifecycle.gitExec(['gc', '--prune=now'], { cwd: appPath });
+  fs.rmSync(src, { recursive: true });
+  const wrong = await GitLifecycle.sync(app, { rollbackCommit: next.deployedCommit });
+  assert.equal(wrong.status, 'failed');
+  assert.equal(await GitLifecycle.currentHead(appPath), next.deployedCommit);
+  const result = await GitLifecycle.sync(app, { rollbackCommit: prevSha });
+  assert.equal(result.status, 'success', result.error);
+  assert.equal(restart.mock.callCount(), 2);
+  assert.equal(fs.readFileSync(path.join(appPath, 'a.txt'), 'utf8'), 'one');
+  const final = await queries.getAppGitSource(app.id);
+  assert.equal(final.deployed_commit, prevSha);
+  assert.equal(final.previous_commit, next.deployedCommit);
+  assert.equal(final.auto_update, 0);
+});
+
+test('a rejected activation can return directly to the last confirmed version', async () => {
+  const { app, src, prevSha } = await makeGitApp('rollback-rejected');
+  mock.method(ProcessManager, 'getProcessStatus', async () => onlineStatus());
+  const restart = mock.method(ProcessManager, 'restartProcess', async () => {});
+  restart.mock.mockImplementationOnce(async () => { throw new Error('HTTP 503'); });
+  mock.method(NpmLifecycle, 'ensureBuilt', async () => {});
+  await commitTo(src, 'bad', 'bad');
+  assert.equal((await GitLifecycle.sync(app)).status, 'failed');
+  assert.equal(GitLifecycle.rollbackTarget(await queries.getAppGitSource(app.id)), prevSha);
+  const result = await GitLifecycle.sync(app, { rollbackCommit: prevSha });
+  assert.equal(result.status, 'success', result.error);
+  assert.equal((await queries.getAppGitSource(app.id)).pending_restart, null);
+});
+
+test('static sync waits for its HTTP health check before promoting a changed tree', async () => {
+  const { app, src, prevSha } = await makeGitApp('sync-static-probe', { deployType: 'http-server' });
+  mock.method(ProcessManager, 'getProcessStatus', async () => onlineStatus());
+  const probe = mock.method(ProcessManager, 'waitUntilReady', async () => { throw new Error('HTTP 503'); });
+  await commitTo(src, 'bad', 'update');
+  const result = await GitLifecycle.sync({ ...app, health_path: '/', health_codes: '200' });
+  assert.match(result.error, /503/);
+  assert.equal(probe.mock.callCount(), 1);
+  assert.equal(GitLifecycle.rollbackTarget(await queries.getAppGitSource(app.id)), prevSha);
+});

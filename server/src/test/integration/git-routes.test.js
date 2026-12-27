@@ -325,3 +325,22 @@ test('unknown app returns 404 and unauthenticated requests are rejected', async 
 
   await request().get('/api/apps/1/git').expect(401);
 });
+
+test('rollback accepts only the advertised previous revision under the pull lock', async t => {
+  const app = await AppManager.createApp('rollback-api', 'npm');
+  await bind(app.id);
+  const agent = await adminAgent();
+  t.mock.method(DeployJobs, 'logDir', () => tmp);
+  t.mock.method(DeployJobs, 'isUpdateRunning', () => false);
+  const prev = 'a'.repeat(40);
+  const head = 'b'.repeat(40);
+  const path = '/api/apps/' + app.id + '/git';
+  await queries.finishGitSync(app.id, { status: 'success', deployedCommit: prev });
+  await queries.finishGitSync(app.id, { status: 'success', deployedCommit: head });
+  assert.equal((await agent.get(path)).body.data.rollbackCommit, prev);
+  await agent.post(path + '/rollback').send({ commit: head }).expect(409);
+  const pull = t.mock.method(GitLifecycle, 'pull', async () => ({ status: 'success' }));
+  await agent.post(path + '/rollback').send({ commit: prev }).expect(202);
+  assert.equal((await waitForDeployJob(app.id)).status, 'succeeded');
+  assert.equal(pull.mock.calls[0].arguments[1].rollbackCommit, prev);
+});

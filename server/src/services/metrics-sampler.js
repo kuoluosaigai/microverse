@@ -69,15 +69,38 @@ class MetricsSampler {
           uptimeMs: p.uptime ? ts - p.uptime : 0,
         }));
       const names = await queries.insertMetrics(samples);
+      await queries.observeProcesses(ts, all.filter(p => p.status === 'online').map(p => p.name));
       if (prune) {
         for (const name of new Set(names)) await queries.pruneMetrics(name, cap);
       }
     } catch (err) {
       // PM2 unavailable or jlist failed — warn and skip; never crash the loop.
+      await queries.observeProcesses(Date.now(), null).catch(() => {});
       console.warn(`MetricsSampler tick failed: ${err.message}`);
     } finally {
       this.sampling = false;
     }
+  }
+
+  // Read-only projection. Never change proxy routes or stop processes on
+  // missing telemetry. Lifecycle operations reconcile directly with PM2.
+  describe(app, metrics, observation) {
+    const maxAge = config.deployment.metricsIntervalMs * 3;
+    const result = { ...app, metrics, metricsMaxAge: maxAge };
+    if (app.status !== 'running' || app.deploy?.live) return result;
+    const cutoff = Date.now() - maxAge;
+    if (observation && (observation.ts < cutoff || observation.misses < 0)) {
+      result.status = 'unknown';
+    } else if (observation?.misses >= 2) {
+      result.status = 'missing';
+    } else if (!observation && metrics && metrics.ts < cutoff) {
+      result.status = 'unknown';
+    }
+    if (result.status !== 'running' || (metrics && metrics.ts < cutoff)) {
+      result.lastSampleAt = metrics?.ts ?? null;
+      result.metrics = null;
+    }
+    return result;
   }
 
   /** Latest sample for an app, or null (stopped/never seen). */

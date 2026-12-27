@@ -66,13 +66,28 @@ const upload = multer({
   }
 });
 
-// Separate multer instance for backup restore: single file, in-memory (no temp
-// upload file on disk), same .zip-allowing filter + size limit as uploads.
-const restoreUpload = multer({
-  storage: multer.memoryStorage(),
+// A private directory keeps uploaded secrets out of shared temp files.
+const receiveBackup = multer({
+  storage: multer.diskStorage({
+    destination(req, file, callback) {
+      fs.mkdtemp(path.join(require('node:os').tmpdir(), 'microverse-restore-'), (error, dir) => {
+        req.restoreTemp = dir;
+        callback(error, dir);
+      });
+    }
+  }),
   fileFilter,
   limits: { fileSize: MAX_FILE_SIZE }
 }).single('file');
+
+function restoreUpload(req, res, next) {
+  receiveBackup(req, res, error => {
+    if (error && req.restoreTemp) {
+      return fs.rm(req.restoreTemp, { recursive: true, force: true }, () => next(error));
+    }
+    next(error);
+  });
+}
 
 module.exports = {
   upload,

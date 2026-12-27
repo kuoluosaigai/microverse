@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS apps (
   path TEXT NOT NULL,
   deploy_type TEXT CHECK(deploy_type IN ('npm', 'http-server', 'nginx')),
   port INTEGER,
+  health_path TEXT,
+  health_codes TEXT,
   is_default INTEGER NOT NULL DEFAULT 0,
   status TEXT CHECK(status IN ('running', 'stopped')) DEFAULT 'stopped',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -88,6 +90,18 @@ CREATE TABLE IF NOT EXISTS app_deploy_state (
   FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE
 );
 
+-- Latest observation, separate from lifecycle intent. Shared by all dashboard workers.
+CREATE TABLE IF NOT EXISTS process_observation (
+  app_id INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL,
+  misses INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS reset_observation AFTER UPDATE OF status ON apps
+WHEN NEW.status <> OLD.status
+BEGIN
+  DELETE FROM process_observation WHERE app_id = NEW.id;
+END;
+
 -- Resource-metric samples (CPU/memory). Written by ONE cluster worker's
 -- MetricsSampler every METRICS_INTERVAL_MS and read by every worker — an
 -- in-memory ring buffer was per-process, so under PM2 cluster GET /api/apps
@@ -119,6 +133,7 @@ CREATE TABLE IF NOT EXISTS app_git_source (
   webhook_secret TEXT NOT NULL,
   deployed_commit TEXT,
   pending_restart TEXT,
+  previous_commit TEXT,
   remote_commit TEXT,
   synced_at DATETIME,
   last_status TEXT NOT NULL DEFAULT 'idle',

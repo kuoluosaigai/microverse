@@ -245,6 +245,9 @@ class DeployManager {
       if (launching) await this.reconcileStatus(appId).catch(() => {});
       perfLine(app.name, 'deployApp FAILED after', perf.total(), err.message);
       if (gitClaimed) {
+        if (launching && source.deployed_commit && gitCommit && source.deployed_commit !== gitCommit) {
+          await queries.setPendingRestart(appId, gitCommit).catch(() => {});
+        }
         await queries.finishGitSync(appId, { status: 'failed', error: err.message });
       }
       throw err;
@@ -324,7 +327,7 @@ class DeployManager {
     }
 
     // Restart the process
-    await ProcessManager.restartProcess(app.name, app.port);
+    await ProcessManager.restartProcess(app.name, app.port, app);
 
     return AppManager.getAppById(appId);
   }

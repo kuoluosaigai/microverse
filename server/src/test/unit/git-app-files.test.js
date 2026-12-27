@@ -44,7 +44,8 @@ test('backup excludes .git but keeps ordinary dotfiles and content', async () =>
   const app = await makeGitApp('git-files-backup');
   fs.writeFileSync(path.join(app.path, '.env'), 'A=1');
 
-  const { buffer } = await BackupManager.createBackup(app);
+  const { stream } = await BackupManager.createBackup(app);
+  const buffer = await require('node:stream/consumers').buffer(stream);
   const names = new AdmZip(buffer).getEntries().map(e => e.entryName);
   assert.equal(
     names.some(n => n.split(/[\\/]/).includes('.git')),
