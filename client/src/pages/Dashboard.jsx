@@ -2,6 +2,7 @@ import { lazy, Suspense, useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { message, Modal } from 'antd'
 import { useTranslation } from 'react-i18next'
+import { releaseState } from '../utils/release-state'
 import { startPolling } from '../utils/polling'
 import EditorialShell from '../components/EditorialShell'
 import IssueCenter from '../components/IssueCenter'
@@ -142,7 +143,8 @@ function Dashboard() {
   const suffix = runningCount ? ' ' + t('dashboard.runningSuffix', { count: runningCount }) : ''
 
   const visibleApps = apps.filter(app => {
-    const issue = (app.httpHealth && !app.httpHealth.ok) || ['unknown', 'missing'].includes(app.status) || app.lastSampleAt || app.git?.pending_restart || app.git?.last_status === 'failed' ||
+    const release = releaseState(app)
+    const issue = (app.httpHealth && !app.httpHealth.ok) || ['unknown', 'missing'].includes(app.status) || app.lastSampleAt || release.pending || release.cleanup || app.git?.last_status === 'failed' ||
       app.deploy?.status === 'failed' || (app.deploy?.status === 'succeeded' && app.deploy.message)
     return (!issuesOnly || issue) && app.name.toLowerCase().includes(query.trim().toLowerCase())
   })

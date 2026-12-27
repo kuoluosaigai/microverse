@@ -158,3 +158,31 @@ test('startup and missed-push polling read a real branch and deploy only its app
   assert.equal(fs.readFileSync(path.join(app.path, 'index.html'), 'utf8'), 'second');
   assert.equal((await queries.getUpdateDiagnostics(app.id)).outcome, 'current');
 });
+
+test('a rejected SHA stays quarantined across re-enabling automation until a manual success', async t => {
+  const app = await Apps.createApp('quarantine', 'npm', { url });
+  t.mock.method(Git, 'remoteHead', async () => toSha);
+  t.mock.method(policy, 'checkActions', async () => 'passed');
+  const sync = t.mock.method(Git, 'sync', async () => ({ status: 'failed', error: 'bad release' }));
+  await scheduler.syncApp(app.id);
+  await queries.setGitAutoUpdate(app.id, true);
+  await scheduler.syncApp(app.id, true);
+  assert.equal((await queries.getUpdateDiagnostics(app.id)).outcome, 'quarantined');
+  assert.equal(sync.mock.callCount(), 1);
+  await queries.finishGitSync(app.id, { status: 'success', deployedCommit: toSha });
+  assert.equal(await queries.rejectedRevision(app.id), undefined);
+  assert.equal((await queries.getUpdateDiagnostics(app.id)).outcome, null);
+});
+
+test('quarantine still permits an offline start of the last confirmed checkout', async t => {
+  const app = await Apps.createApp('offline-quarantine', 'npm', { url });
+  const local = 'a'.repeat(40);
+  await queries.finishGitSync(app.id, { status: 'success', deployedCommit: local });
+  await queries.rejectRevision(app.id, toSha);
+  const source = await queries.getAppGitSource(app.id);
+  t.mock.method(Git, 'hasRepo', () => true);
+  t.mock.method(Git, 'currentHead', async () => local);
+  t.mock.method(Git, 'remoteHead', async () => { throw Error('offline'); });
+  assert.equal((await Git.prepareForStart(app, source)).commit, local);
+  await assert.rejects(Git.prepareForStart(app, { ...source, deployed_commit: null }), /Cannot verify/);
+});

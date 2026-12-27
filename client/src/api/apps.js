@@ -241,8 +241,8 @@ export const getConfig = async () => {
  * EventSource URL for an app's live log stream (SSE).
  * EventSource can't use axios; the consumer opens this URL directly.
  */
-export const appLogsStreamUrl = (id, lines = 100) =>
-  `/api/apps/${id}/logs/stream?lines=${lines}`
+export const appLogsStreamUrl = (id, lines = 100, source = 'active') =>
+  `/api/apps/${id}/logs/stream?lines=${lines}&source=${encodeURIComponent(source)}`
 
 /**
  * Backup-download URL for an app. Consumed via a programmatic <a download> click

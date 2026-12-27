@@ -103,6 +103,7 @@ async function initDatabase() {
 // Idempotent: safe on fresh DBs (column already in schema) and existing DBs.
 async function applyMigrations() {
   for (const [table, column, type = 'TEXT'] of [
+    ['release_progress', 'trace'],
     ['scheduled_backup_status', 'revision'],
     ['apps', 'blue_green', 'INTEGER NOT NULL DEFAULT 0'],
     ['app_git_source', 'promote_path'],
@@ -338,7 +339,8 @@ const queries = {
     const modifier = `-${Math.max(1, Math.floor(staleMs / 1000))} seconds`;
     const result = await dbRun(
       `INSERT INTO app_deploy_job (app_id, kind, status, step, pid, started_at, log_path)
-            VALUES (?, ?, 'running', 'queued', ?, CURRENT_TIMESTAMP, ?)
+            SELECT ?, ?, 'running', 'queued', ?, CURRENT_TIMESTAMP, ?
+            WHERE NOT EXISTS (SELECT 1 FROM release_cleanup WHERE app_id=? AND owner IS NOT NULL)
        ON CONFLICT(app_id) DO UPDATE
           SET kind = excluded.kind,
               status = 'running',
@@ -350,7 +352,7 @@ const queries = {
               finished_at = NULL
         WHERE app_deploy_job.status IN ('succeeded', 'failed')
            OR app_deploy_job.started_at < datetime('now', ?)`,
-      [appId, kind, pid, logPath, modifier]
+      [appId, kind, pid, logPath, appId, modifier]
     );
     return result.changes > 0;
   },
@@ -445,6 +447,9 @@ const queries = {
        saved_at=COALESCE(excluded.saved_at,saved_at), bytes=COALESCE(excluded.bytes,bytes)
      WHERE excluded.attempted_at >= attempted_at`, [time, outcome, bytes === null ? null : time, bytes, revision, id]),
 
+  rejectRevision: (id, sha) => dbRun(
+    'INSERT OR REPLACE INTO rejected_revisions VALUES(?,?,?)', [id, sha, Date.now()]),
+  rejectedRevision: id => dbGet('SELECT revision FROM rejected_revisions WHERE app_id=?', [id]),
   getUpdateDiagnostics: id => dbGet('SELECT * FROM app_update_status WHERE app_id = ?', [id]),
   noteWebhook: (id, result, verified = false) => dbRun(
     `INSERT INTO app_update_status(app_id, webhook_at, webhook_result, verified_at) VALUES (?, ?, ?, ?)
@@ -460,7 +465,9 @@ const queries = {
     `SELECT g.app_id FROM app_git_source g LEFT JOIN app_update_status d ON g.app_id = d.app_id
       WHERE g.auto_update = 1 AND (? OR d.pending = 1) ORDER BY g.app_id`, [Number(pollAll)]),
 
-  getAllAppGitSources: () => dbAll('SELECT * FROM app_git_source'),
+  getAllAppGitSources: () => dbAll(`SELECT g.*,r.phase AS releasePhase,c.attempts AS cleanupAttempts
+    FROM app_git_source g LEFT JOIN release_progress r ON r.app_id=g.app_id
+    LEFT JOIN release_cleanup c ON c.app_id=g.app_id`),
 
   // Bind (or re-bind) the app's source. Re-binding is an UPDATE first, so every
   // omitted field keeps the stored value — a URL-only re-bind must not silently
@@ -527,6 +534,7 @@ const queries = {
       `UPDATE app_git_source
           SET last_status = 'updating', sync_started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
         WHERE app_id = ?
+          AND NOT EXISTS (SELECT 1 FROM release_cleanup WHERE app_id=app_git_source.app_id AND owner IS NOT NULL)
           AND (last_status != 'updating'
                OR sync_started_at IS NULL
                OR sync_started_at < datetime('now', ?))`,

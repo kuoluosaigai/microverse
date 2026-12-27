@@ -11,6 +11,7 @@ const ProxyManager = require('./services/proxy-manager');
 const DeployJobs = require('./services/deploy-jobs');
 
 const operations = require('./services/operations');
+const cleanup = require('./services/release-cleanup');
 const snapshots = require('./services/platform-snapshots');
 const notifications = require('./services/notifications');
 const app = createApp();
@@ -55,7 +56,7 @@ const server = app.listen(config.server.port, config.server.host, () => {
     if (instanceId === undefined || instanceId === '0') {
       scheduledBackups.start();
       snapshots.start();
-      notifications.start();
+      notifications.start(operations.refreshDisks);
       operations.start();
     }
     // A worker that died mid-deploy (crash, platform self-reload) leaves its
@@ -69,7 +70,10 @@ const server = app.listen(config.server.port, config.server.host, () => {
         if (converged > 0) console.log(`✓ Converged ${converged} interrupted deploy job(s)`);
       })
       .catch((err) => console.warn(`⚠ deploy job boot convergence failed: ${err.message}`));
-    if (instanceId === undefined || instanceId === '0') updateScheduler.start();
+    if (instanceId === undefined || instanceId === '0') {
+      cleanup.start();
+      updateScheduler.start();
+    }
     // Sync the reverse-proxy conf with currently-running apps on every boot.
     // Otherwise toggling PROXY_ENABLED (or a platform restart) leaves the conf
     // stale/empty until the next app start/stop — and subdomains fall through to
@@ -96,6 +100,7 @@ function shutdown() {
   snapshots.stop();
   notifications.stop();
   operations.stop();
+  cleanup.stop();
   updateScheduler.stop();
   console.log('\nShutdown signal received: closing HTTP server');
   server.close(() => { console.log('HTTP server closed'); process.exit(0); });

@@ -23,6 +23,26 @@ async function withQueue(work) {
     await query(`CREATE TABLE IF NOT EXISTS delivery(
       id TEXT PRIMARY KEY, destination TEXT NOT NULL, payload TEXT NOT NULL,
       state TEXT NOT NULL, attempts INTEGER DEFAULT 0, created INTEGER, updated INTEGER, due INTEGER)`);
+    // Preserve observations even after the bounded event log rotates.
+    await query(`CREATE TABLE IF NOT EXISTS disk_state(
+      destination TEXT, volume TEXT, observed TEXT, acknowledged INTEGER DEFAULT 0,
+      PRIMARY KEY(destination,volume))`);
+    await query(`CREATE TRIGGER IF NOT EXISTS disk_observed AFTER INSERT ON delivery
+      WHEN json_extract(NEW.payload,'$.volume') IS NOT NULL BEGIN
+        INSERT INTO disk_state(destination,volume,observed)
+          VALUES(NEW.destination,json_extract(NEW.payload,'$.volume'),json_extract(NEW.payload,'$.event'))
+          ON CONFLICT(destination,volume) DO UPDATE SET observed=excluded.observed;
+      END`);
+    await query(`CREATE TRIGGER IF NOT EXISTS disk_delivered AFTER UPDATE OF state ON delivery
+      WHEN NEW.state='delivered' AND json_extract(NEW.payload,'$.volume') IS NOT NULL BEGIN
+        UPDATE disk_state SET acknowledged=json_extract(NEW.payload,'$.event')!='disk_recovered'
+        WHERE destination=NEW.destination AND volume=json_extract(NEW.payload,'$.volume');
+      END`);
+    // Import outstanding events from journals created before disk_state.
+    await query(`INSERT OR IGNORE INTO disk_state(destination,volume,observed,acknowledged)
+      SELECT destination,json_extract(payload,'$.volume'),json_extract(payload,'$.event'),state='delivered'
+      FROM delivery WHERE json_extract(payload,'$.volume') IS NOT NULL AND state!='superseded'
+      ORDER BY rowid DESC`);
     return await work(query);
   } finally { await new Promise(resolve => db.close(resolve)); }
 }
@@ -78,13 +98,36 @@ async function enqueue(payload, now = Date.now(), request = fetch) {
   }
 }
 
-async function retry(now = Date.now(), request = fetch) {
+// If nobody received the alarm, suppress it and its unnecessary recovery
+// together. An acknowledged incident gets exactly one recovery notification.
+async function diskState() {
+  if (!config.automation.notifyUrl) return [];
+  return withQueue(query => query(`SELECT volume,observed FROM disk_state
+    WHERE destination=? AND observed!='disk_recovered'`, [destination()]));
+}
+
+async function cancelUnsent(volume) {
+  if (!config.automation.notifyUrl) return false;
+  return withQueue(async query => {
+    await query('BEGIN IMMEDIATE');
+    const rows = await query(`UPDATE disk_state SET observed='disk_recovered'
+      WHERE destination=? AND volume=? AND acknowledged=0 RETURNING volume`, [destination(), volume]);
+    if (rows.length) await query(`UPDATE delivery SET state='superseded',due=NULL
+      WHERE state='pending' AND destination=? AND json_extract(payload,'$.volume')=?`, [destination(), volume]);
+    await query('COMMIT');
+    return !!rows.length;
+  });
+}
+
+async function retry(now = Date.now(), request = fetch, recheck) {
   if (!config.automation.notifyUrl) return;
   await withQueue(async query => {
     await query("UPDATE delivery SET state='superseded',due=NULL WHERE state='pending' AND destination<>?", [destination()]);
     // A crash on the final send must not grant a sixth attempt.
     await query("UPDATE delivery SET state='failed',due=NULL WHERE state='pending' AND due<=? AND attempts>=?",
       [now, delays.length + 1]);
+    if (recheck && (await query(`SELECT 1 FROM delivery WHERE state='pending' AND due<=?
+      AND json_extract(payload,'$.volume') IS NOT NULL LIMIT 1`, [now])).length) await recheck();
     const rows = await query("SELECT id FROM delivery WHERE state='pending' AND due<=? ORDER BY due LIMIT 10", [now]);
     for (const row of rows) await attempt(query, row.id, now, request);
   });
@@ -97,12 +140,12 @@ async function history() {
   [destination()]));
 }
 let timer;
-function start() {
+function start(recheck) {
   if (!config.automation.notifyUrl || timer) return;
-  const tick = () => retry().catch(() => console.warn('[notify] Cannot process notifications'));
+  const tick = () => retry(Date.now(), fetch, recheck).catch(() => console.warn('[notify] Cannot process notifications'));
   timer = setInterval(tick, 15000);
   timer.unref();
   tick();
 }
 function stop() { clearInterval(timer); timer = null; }
-module.exports = { deliver, enqueue, retry, history, start, stop };
+module.exports = { deliver, enqueue, retry, history, start, stop, diskState, cancelUnsent };

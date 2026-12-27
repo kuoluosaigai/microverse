@@ -68,3 +68,5 @@ demo/
 *.db.routes/
 *.notifications.sqlite-journal
 data/snapshot-status.json
+*.mvkey
+*.mvbackup

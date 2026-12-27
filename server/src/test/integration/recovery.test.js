@@ -169,3 +169,64 @@ test('independent platform snapshots rotate daily, verify the expected mirror an
   assert.equal((await listSnapshots(store)).length, 1);
   assert.deepEqual(await fs.readdir(store), await listSnapshots(store));
 });
+
+test('a missing replica or a damaged same-size image is repaired from the verified local snapshot', async t => {
+  const service = require('../../services/platform-snapshots');
+  const root = await temp(t);
+  const dir = path.join(root, 'store');
+  const remote = path.join(root, 'mirror');
+  await fs.mkdir(remote);
+  const options = { snapshotHours: 24, snapshotKeep: 2, snapshotMirror: remote };
+  const now = Date.UTC(2026, 3, 8);
+  const tick = n => service.run(dir, config.database.path, now + n, options);
+  await tick(0);
+  const [name] = await listSnapshots(remote);
+  const file = path.join(remote, name);
+  const original = await fs.readFile(file);
+  await fs.unlink(file);
+  await tick(900000);
+  assert.deepEqual(await fs.readFile(file), original);
+  await fs.writeFile(file, Buffer.alloc(original.length));
+  await tick(7 * 3600000);
+  assert.deepEqual(await fs.readFile(file), original);
+  assert.deepEqual(await listSnapshots(dir), [name]);
+  const status = await require('../../utils/atomic-json').read(service.statusFile(dir));
+  assert.equal(status.repairCount, 2);
+  assert.equal(status.restoreCount, 1);
+  assert.equal(status.savedAt, now);
+});
+
+test('encrypted recovery authenticates before extracting, preserves files, never overwrites and runs offline drills', async t => {
+  const archive = require('../../../../scripts/recovery-archive');
+  const root = await temp(t);
+  const file = path.join(root, 'sealed.mvbackup');
+  const key = path.join(root, 'offline.mvkey');
+  const bundle = path.join(root, 'bundle');
+  const instance = path.join(root, 'restored');
+  const app = await Apps.createApp('encrypted', 'npm');
+  await fs.writeFile(path.join(app.path, 'run.sh'), 'echo active', { mode: 0o700 });
+  const count = await exportBundle(bundle, config);
+  await archive.generateKey(key);
+  await assert.rejects(archive.generateKey(key), /EEXIST/);
+  await archive.seal(bundle, file, key);
+  await assert.rejects(archive.seal(bundle, file, key), /EEXIST/);
+  assert.equal(await archive.unseal(file, key, root, verifyBundle), count);
+  await archive.unseal(file, key, root, source => restore(source, instance));
+  assert.equal(await fs.readFile(path.join(instance, 'apps', app.name, 'run.sh'), 'utf8'), 'echo active');
+  const snapshots = require('../../services/platform-snapshots');
+  const store = path.join(root, 'snapshots');
+  await snapshots.run(store, config.database.path, Date.now(), {
+    snapshotHours: 24, snapshotKeep: 1, recoveryKey: key, recoveryBundle: file
+  });
+  assert.ok((await require('../../utils/atomic-json').read(snapshots.statusFile(store))).bundleAt);
+  const invalid = path.join(root, 'wrong.mvkey');
+  await archive.generateKey(invalid);
+  const callback = t.mock.fn();
+  await assert.rejects(archive.unseal(file, invalid, root, callback));
+  const bytes = await fs.readFile(file);
+  bytes[32] ^= 1;
+  await fs.writeFile(file, bytes);
+  await assert.rejects(archive.unseal(file, key, root, callback));
+  assert.equal(callback.mock.callCount(), 0);
+  assert.ok(!(await fs.readdir(root)).some(name => name.startsWith('.unseal-')));
+});

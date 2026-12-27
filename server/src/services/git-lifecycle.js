@@ -347,10 +347,28 @@ class GitLifecycle {
    */
   static async prepareForStart(app, source) {
     let expectedSha;
+    const rejected = app.id && await db().queries.rejectedRevision(app.id);
+    if (rejected) {
+      const local = this.hasRepo(app.path) && await this.currentHead(app.path);
+      if (local === rejected.revision) throw new Error('Rejected revision requires a manual pull');
+      if (source.auto_update || !local) {
+        expectedSha = await this.remoteHead(source).catch(() => null);
+        if (!expectedSha) {
+          if (local && local === source.deployed_commit && !source.pending_restart) {
+            return { commit: local, warning: 'Remote unavailable. Using confirmed revision' };
+          }
+          throw new Error('Cannot verify remote revision');
+        }
+        if (expectedSha === rejected.revision) {
+          if (local && local === source.deployed_commit) return { commit: local, warning: 'Rejected revision skipped' };
+          throw new Error('Rejected revision requires a manual pull');
+        }
+      }
+    }
     if (source.auto_update && config.automation.appCI) {
       let result;
       try {
-        expectedSha = await this.remoteHead(source);
+        expectedSha ??= await this.remoteHead(source);
         result = await require('./update-policy').checkActions(source.url, source.branch, expectedSha);
       } catch {
         result = 'unreachable';
@@ -483,38 +501,8 @@ class GitLifecycle {
     await this.gitExec(['update-ref', 'refs/microverse/previous', current], { cwd: app.path });
   }
 
-  // Stay inside the sync claim. Do not recurse through sync(), fetch a new
-  // head or retry a failed recovery. The original release remains a failure.
-  static async activationFailed(app, source, ctx, newSha, wasRunning, failure) {
-    const previous = source.deployed_commit;
-    const recover = app.auto_rollback === 1 && wasRunning && !ctx?.rollbackCommit &&
-      /^[a-f0-9]{40}$/.test(previous) && previous !== newSha;
-    let recovered = false;
-    let message = failure;
-    if (recover) {
-      try {
-        await this.gitExec(['cat-file', '-e', previous + '^{commit}'], { cwd: app.path });
-        await this.gitExec(['reset', '--hard', previous], { cwd: app.path });
-        await this.gitExec(this.cleanArgs(app), { cwd: app.path });
-        if (app.deploy_type === 'npm') {
-          await npmLifecycle().ensureBuilt(app.id, app.path, {
-            force: true, logFile: ctx?.logFile, onStep: ctx?.onStep
-          });
-          await processManager().restartProcess(app.name, app.port, app);
-        } else {
-          await processManager().waitUntilReady(app.name, app.port, undefined, app);
-        }
-        recovered = true;
-        message += ' | Recovered ' + previous.slice(0, 8);
-      } catch (error) {
-        message += ' | Recovery failed: ' + error.message;
-      }
-      message += ' | Auto-updates paused';
-    }
-    await db().queries.finishGitSync(app.id, {
-      status: 'failed', error: message, recovered, pauseUpdates: recover
-    });
-    return { status: 'failed', deployedCommit: previous, error: message };
+  static activationFailed(...args) {
+    return require('./git-recovery')(this, ...args);
   }
 
   /**

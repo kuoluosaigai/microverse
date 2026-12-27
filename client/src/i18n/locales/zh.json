@@ -231,7 +231,9 @@
       "success": "成功",
       "failed": "失败",
       "update_available": "有更新"
-    }
+    },
+    "retryRejected": "重新拉取？上次失败版本为 {{sha}}",
+    "retryHelp": "将拉取当前分支最新提交。若版本未变，将重新验证已隔离的版本。"
   },
   "appLogs": {
     "title": "日志",
@@ -242,7 +244,11 @@
     "statusDisconnected": "已断开",
     "retry": "重试",
     "jumpLatest": "跳到最新 ↓",
-    "loadError": "加载应用失败"
+    "loadError": "加载应用失败",
+    "active": "接流进程",
+    "gateway": "网关",
+    "blue": "蓝版",
+    "green": "绿版"
   },
   "appMetrics": {
     "title": "监控",
@@ -356,7 +362,8 @@
     "delivery_error": "近期有通知未送达，或投递记录不可用，请检查通知服务。",
     "snapshot_failed": "平台快照、轮换或恢复验证异常，请核对最近成功时间。",
     "mirror_local": "镜像与本地快照位于同一文件系统，无法防范整盘损坏。",
-    "mirror_error": "镜像目标不可用或身份验证失败，请核对挂载。"
+    "mirror_error": "镜像目标不可用或身份验证失败，请核对挂载。",
+    "cleanup_pending": "旧进程仍待清理"
   },
   "automation": {
     "platform": "无人值守升级",
@@ -389,7 +396,8 @@
     "deleted": "分支删除事件已忽略",
     "invalid_signature": "签名无效，请核对密钥和 JSON 格式",
     "help": "在 GitHub 仓库的 Webhooks 中重新投递一次 push，使用 application/json，然后刷新诊断。",
-    "refresh": "刷新诊断"
+    "refresh": "刷新诊断",
+    "quarantined": "已隔离失败提交，手动拉取可重试"
   },
   "update": {
     "title": "平台更新",
@@ -478,6 +486,15 @@
     "update_failed": "更新失败",
     "disk_low": "空间不足",
     "disk_unavailable": "存储不可用",
-    "disk_recovered": "存储恢复"
+    "disk_recovered": "存储恢复",
+    "timeline": "发布耗时与主机采样峰值",
+    "cleanup": "待清理 · 已失败 {{attempts}} 次 · {{time}} 重试",
+    "preflight": "容量预检",
+    "proxy": "入口检查",
+    "capacity": "可用磁盘 {{diskMb}} MiB · 另一份代码约 {{checkoutMb}} MiB · 可用内存 {{memoryMb}} MiB · 运行内存参考 {{workerMb}} MiB",
+    "blockedCapacity": "未满足预留空间，已停止发布",
+    "lowCapacity": "容量偏低",
+    "inspection": "最近镜像校验 · 已补齐 {{n}} 次",
+    "restoreCounts": "恢复演练成功 {{restores}} 次 · 失败 {{restoreFailures}} 次"
   }
 }

@@ -6,7 +6,7 @@ const sqlite = require('sqlite3');
 const state = require('../server/src/services/gateway-state');
 const { connect } = require('./gateway-sockets');
 
-function start(database, id, port, epoch) {
+function start(database, id, port, epoch, host) {
   const db = new sqlite.Database(database, sqlite.OPEN_READONLY);
   db.configure('busyTimeout', 150);
   const files = state.files(database, id);
@@ -94,7 +94,7 @@ function start(database, id, port, epoch) {
   }
   if (epoch) timer = setInterval(tick, 400);
   server.once('close', () => { stopped = true; clearInterval(timer); db.close(); });
-  server.listen(port);
+  server.listen(port, host);
   return server;
 }
 

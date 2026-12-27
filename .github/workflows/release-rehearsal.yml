@@ -26,3 +26,5 @@ jobs:
         run: git clone --branch main --single-branch https://github.com/foXerw/kuoluosaigai.git "$RUNNER_TEMP/chat"
       - name: Test cutover, rejected release, rollback and WebSockets
         run: npm run rehearse:releases -- "$RUNNER_TEMP/chat"
+      - name: Check concurrent connections and repeated route changes
+        run: npm run bench:gateway -- 60 12

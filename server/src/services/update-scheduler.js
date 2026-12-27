@@ -19,10 +19,12 @@ async function syncApp(id, webhook = false) {
   if (Update.isUpdateRunning()) return record('busy', true);
 
   let sha;
-  if (!webhook || settings.appCI) {
+  const rejected = await queries.rejectedRevision(id);
+  if (!webhook || settings.appCI || rejected) {
     try { sha = await Git.remoteHead(source); }
     catch { return record('unreachable', true); }
     if (!sha) return record('unreachable', true);
+    if (rejected?.revision === sha) return record('quarantined');
     if (sha === source.deployed_commit && !source.pending_restart) return record('current');
     if (settings.appCI) {
       const result = await policy.checkActions(source.url, source.branch, sha);
@@ -46,6 +48,8 @@ async function syncApp(id, webhook = false) {
     if (result.status === 'failed') {
       terminal = { ok: false, message: result.error };
       await queries.setGitAutoUpdate(id, false);
+      const revision = sha || current.remote_commit;
+      if (!['capacity', 'cleanup'].includes(result.step) && /^[0-9a-f]{40}$/.test(revision)) await queries.rejectRevision(id, revision);
       await record('paused');
       await policy.notifyFailure({ app: app.name, sha: sha || source.remote_commit, status: 'failed', step: result.step || 'git' });
       return;

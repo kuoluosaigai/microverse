@@ -231,7 +231,9 @@
       "success": "Success",
       "failed": "Failed",
       "update_available": "Update available"
-    }
+    },
+    "retryRejected": "Pull again? Last rejected version was {{sha}}",
+    "retryHelp": "This pulls the latest branch head. An unchanged head retries the rejected version."
   },
   "appLogs": {
     "title": "Logs",
@@ -242,7 +244,11 @@
     "statusDisconnected": "Disconnected",
     "retry": "Retry",
     "jumpLatest": "Jump to latest ↓",
-    "loadError": "Failed to load application"
+    "loadError": "Failed to load application",
+    "active": "Serving worker",
+    "gateway": "Gateway",
+    "blue": "Blue",
+    "green": "Green"
   },
   "appMetrics": {
     "title": "Metrics",
@@ -356,7 +362,8 @@
     "delivery_error": "Recent delivery failed or the notification journal is unavailable.",
     "snapshot_failed": "Check snapshot, rotation and recovery results.",
     "mirror_local": "Mirror and snapshots share a filesystem. A disk failure could affect both.",
-    "mirror_error": "Mirror unavailable or identity check failed. Check the mount."
+    "mirror_error": "Mirror unavailable or identity check failed. Check the mount.",
+    "cleanup_pending": "Previous worker needs cleanup"
   },
   "automation": {
     "platform": "Unattended upgrades",
@@ -389,7 +396,8 @@
     "deleted": "Branch deletion ignored",
     "invalid_signature": "Invalid signature. Check the secret and JSON content type.",
     "help": "Redeliver a push as application/json from GitHub Webhooks, then refresh diagnostics.",
-    "refresh": "Refresh diagnostics"
+    "refresh": "Refresh diagnostics",
+    "quarantined": "Rejected commit held for manual retry"
   },
   "update": {
     "title": "Platform update",
@@ -478,6 +486,15 @@
     "update_failed": "Update failed",
     "disk_low": "Low disk space",
     "disk_unavailable": "Storage unavailable",
-    "disk_recovered": "Storage recovered"
+    "disk_recovered": "Storage recovered",
+    "timeline": "Release timing and sampled host peaks",
+    "cleanup": "Cleanup pending · {{attempts}} failures · retry at {{time}}",
+    "preflight": "Capacity check",
+    "proxy": "Gateway check",
+    "capacity": "Free disk {{diskMb}} MiB · checkout estimate {{checkoutMb}} MiB · available memory {{memoryMb}} MiB · runtime sample {{workerMb}} MiB",
+    "blockedCapacity": "Reserve requirement blocks this release",
+    "lowCapacity": "Low capacity",
+    "inspection": "Last mirror check · {{n}} repairs",
+    "restoreCounts": "Recovery drills passed {{restores}} · failed {{restoreFailures}}"
   }
 }

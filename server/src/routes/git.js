@@ -27,8 +27,10 @@ const BUSY_MESSAGE = 'Update already in progress';
 
 async function toSourceData(req, app, source) {
   const diagnostics = await queries.getUpdateDiagnostics(app.id);
+  const rejected = await queries.rejectedRevision(app.id);
   const { automation } = require('../config');
   return {
+    ...(rejected && { rejectedCommit: rejected.revision }),
     diagnostics: {
       ...diagnostics, polling: automation.pollApps && !!source.auto_update, requireCI: automation.appCI,
       window: automation.window, interval: automation.interval, workflow: automation.workflow

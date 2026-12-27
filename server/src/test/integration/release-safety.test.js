@@ -153,3 +153,89 @@ test('only send WebSocket restart frames at a complete frame boundary', () => {
   reader.accept(Buffer.from([0x88, 0]));
   assert.ok(!reader.safe);
 });
+
+for (const phase of ['observing', 'draining']) {
+  test('recover a committed release after exit during ' + phase + ' without false history', async t => {
+    const { app, id, dirs, read } = await fixture(t, 'committed-' + phase);
+    await queries.claimDeployJob({ appId: id, kind: 'pull', pid: 777777, staleMs: 60000 });
+    await queries.claimGitSync(id);
+    await progress.begin(app, await queries.getAppGitSource(id), dirs.green);
+    const sha = 'd'.repeat(40);
+    await progress.phase(id, 'observing', { sha });
+    await progress.preview(app, dirs.green, sha);
+    await queries.finishGitSync(id, { status: 'success', deployedCommit: sha, promotePath: dirs.green });
+    if (phase === 'draining') {
+      await progress.phase(id, phase);
+      await queries.setGitRemoteCommit(id, 'e'.repeat(40));
+      await queries.markGitUpdateAvailable(id);
+    }
+    const removed = [];
+    t.mock.method(PM, 'getAllProcessStatus', async () => [{ name: app.name + '.blue', pid: 123 }]);
+    t.mock.method(PM, 'deleteProcess', async name => removed.push(name));
+    const jobs = require('../../services/deploy-jobs');
+    await jobs.reconcileOnBoot({ isPidAlive: () => false, onInterrupted: BG.recoverInterrupted });
+    assert.equal(await read(), 204);
+    assert.deepEqual(removed, [app.name + '.blue']);
+    assert.equal((await queries.getAppGitSource(id)).auto_update, 1);
+    assert.equal((await queries.getDeployJob(id)).status, 'succeeded');
+    if (phase === 'draining') assert.equal((await queries.getUpdateDiagnostics(id)).pending, 1);
+    assert.equal((await progress.current(id)).phase, 'healthy');
+    assert.deepEqual((await queries.getDeploymentHistory(id)).map(r => r.status), ['succeeded']);
+  });
+}
+
+test('retirement failures are visible, survive a restart and never delete a reused slot', async t => {
+  const { app, id, dirs } = await fixture(t, 'retire');
+  const cleanup = require('../../services/release-cleanup');
+  const ops = require('../../services/operations');
+  const pending = async () => (await ops.report()).items.some(x => x.code === 'cleanup_pending' && x.appId === id);
+  await progress.begin(app, await queries.getAppGitSource(id), dirs.green);
+  const removed = [];
+  let pid = 701, fail = true;
+  t.mock.method(PM, 'getAllProcessStatus', async () => [{ name: app.name + '.green', pid }]);
+  t.mock.method(PM, 'deleteProcess', async name => {
+    if (fail) throw Error('Simulated deletion failure');
+    assert.equal(await queries.claimGitSync(id, 1000), false);
+    assert.equal(await queries.claimDeployJob({ appId: id, kind: 'pull', pid: 2, staleMs: 60000 }), false);
+    removed.push(name);
+  });
+  await cleanup.retire(app, dirs.green);
+  assert.ok(await pending());
+  fail = false;
+  await dbRun('UPDATE release_cleanup SET owner=878787 WHERE app_id=?', [id]);
+  const retry = () => cleanup.retry(Date.now() + 1000000);
+  await Promise.all([retry(), retry()]);
+  assert.deepEqual(removed, ['retire.green']);
+  assert.ok(!await pending());
+  fail = true;
+  await cleanup.retire(app, dirs.green);
+  fail = false;
+  pid++;
+  await retry();
+  assert.ok(await pending());
+  const generation = (await progress.current(id)).started;
+  assert.ok(await queries.claimGitSync(id, 60000));
+  const blocked = await BG.deploy(app, await queries.getAppGitSource(id));
+  assert.equal(blocked.step, 'cleanup');
+  assert.equal((await progress.current(id)).started, generation);
+  assert.ok(await pending());
+  await queries.finishGitSync(id, { status: 'success', deployedCommit: 'b'.repeat(40), promotePath: dirs.green });
+  await retry();
+  assert.ok(!await pending());
+  assert.deepEqual(removed, ['retire.green']);
+});
+
+test('configured capacity reserve prevents launch and captures preflight data', async t => {
+  const { app, id } = await fixture(t, 'reserve');
+  const old = config.deployment.reserveDisk;
+  t.after(() => { config.deployment.reserveDisk = old; });
+  config.deployment.reserveDisk = Number.MAX_SAFE_INTEGER;
+  await queries.claimGitSync(id);
+  const binding = await queries.getAppGitSource(id);
+  const result = await BG.deploy(app, binding);
+  assert.equal(result.step, 'capacity');
+  const row = (await progress.summary()).find(entry => entry.id === id);
+  assert.equal(row.trace.capacity.blocked, true);
+  assert.ok(row.trace.stages[0].end);
+  assert.equal((await queries.getAppById(id)).path, app.path);
+});

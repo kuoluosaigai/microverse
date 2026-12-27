@@ -45,7 +45,7 @@ class LogManager {
       // PM2 not reachable / process not listed — fall through to default paths.
     }
 
-    const dir = path.join(os.homedir(), '.pm2', 'logs');
+    const dir = path.join(process.env.PM2_HOME || path.join(os.homedir(), '.pm2'), 'logs');
     const outPath = path.join(dir, `${appName}-out.log`);
     const errPath = path.join(dir, `${appName}-error.log`);
     return {

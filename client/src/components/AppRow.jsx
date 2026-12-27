@@ -1,4 +1,5 @@
 import { useNavigate } from 'react-router-dom'
+import { releaseState } from '../utils/release-state'
 import { Switch } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { useAppConfig } from '../context/AppConfigContext'
@@ -20,6 +21,8 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
   // create-app response omits it entirely (undefined, not null) — stay
   // defensive.
   const deploy = app.deploy ?? null
+  const release = releaseState(app)
+  const trialPhase = ['observing', 'draining'].includes(release.phase)
   const deploying = Boolean(deploy && deploy.live)
   const deployFailedInline = deploy?.status === 'failed'
   const warning = deploy?.status === 'succeeded' && deploy.message
@@ -68,7 +71,7 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
         <div className="sub">{typeLabel}</div>
         {app.git && (
           <div className="sub" style={{ textTransform: 'none', marginTop: 2 }}>
-            {'git · '}
+            {release.observing ? t('release.confirmed') + ' · ' : 'git · '}
             {app.git.deployed_commit ? app.git.deployed_commit.slice(0, 7) : '—'}
             {app.git.last_status === 'update_available' && (
               <span
@@ -91,7 +94,9 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
             {!app.httpHealth.ok && ' · ' + t(app.httpHealth.ok === null ? 'appCard.checkStale' : 'appCard.checkFailed')}
           </div>
         )}
-        {app.git?.pending_restart && <div className="sub issue">{t('appCard.pendingRestart')}</div>}
+        {release.observing && <div className="sub">{t('release.serving')} · {app.git.pending_restart.slice(0, 8)}</div>}
+        {release.cleanup && <div className="sub issue">{t('issues.cleanup_pending')}</div>}
+        {release.pending && <div className="sub issue">{t('appCard.pendingRestart')}</div>}
         {app.git?.last_status === 'failed' && !deployFailedInline && (
           <div className="sub issue">{app.git.last_error || t('common.error')}</div>
         )}
@@ -144,10 +149,10 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
       <div className="kind">{app.deploy_type}</div>
       <div
         className={`status ${deploying || isRunning ? 'live' : 'idle'}`}
-        title={deploying ? progressTitle : undefined}
+        title={deploying && !trialPhase ? progressTitle : undefined}
       >
         {deploying
-          ? `● ${t('appCard.deploy.live')}${deploy.step ? ` · ${t(`appCard.deploy.step.${deploy.step}`)}` : ''}`
+          ? trialPhase ? '● ' + t('release.' + release.phase) : `● ${t('appCard.deploy.live')}${deploy.step ? ` · ${t(`appCard.deploy.step.${deploy.step}`)}` : ''}`
           : t(`appCard.status.${app.status}`)}
       </div>
       <div className="acts">

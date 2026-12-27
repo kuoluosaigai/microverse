@@ -138,7 +138,7 @@ async function restore(source, dest, databaseOnly = false) {
     await withDatabase(db, async query => {
       await query('BEGIN IMMEDIATE');
       const tables = new Set((await query("SELECT name FROM sqlite_master WHERE type='table'")).map(row => row.name));
-      for (const name of ['job_samples', 'archive_revisions', 'release_progress', 'release_slots', 'release_directories', 'app_deploy_job', 'app_deploy_state', 'process_observation',
+      for (const name of ['release_cleanup', 'rejected_revisions', 'job_samples', 'archive_revisions', 'release_progress', 'release_slots', 'release_directories', 'app_deploy_job', 'app_deploy_state', 'process_observation',
         'http_observation', 'metrics', 'app_update_status', 'scheduled_backup_status']) {
         if (tables.has(name)) await query('DELETE FROM ' + name);
       }
@@ -162,12 +162,28 @@ async function restore(source, dest, databaseOnly = false) {
   });
 }
 
-async function main([command, source, dest]) {
+async function main([command, source, dest, key]) {
+  process.umask(0o077);
+  const archive = require('./recovery-archive');
+  if (command === 'keygen' && source) return archive.generateKey(path.resolve(source));
+  if (command === 'seal' && source && dest && key) {
+    return archive.seal(path.resolve(source), path.resolve(dest), path.resolve(key));
+  }
+  if (command === 'verify-sealed' && source && dest) {
+    const count = await archive.unseal(path.resolve(source), path.resolve(dest), require('node:os').tmpdir(), verifyBundle);
+    console.log('Verified apps:', count);
+    return;
+  }
+  if (command === 'restore-sealed' && source && dest && key) {
+    const count = await archive.unseal(path.resolve(source), path.resolve(key), path.dirname(path.resolve(dest)),
+      bundle => restore(bundle, path.resolve(dest)));
+    console.log('Restored stopped apps:', count, 'Review paths.env before use.');
+    return;
+  }
   if (!source || !['export', 'verify', 'restore', 'restore-db'].includes(command) ||
       (command.startsWith('restore') && !dest)) {
-    throw new Error('Usage: npm run recovery -- export <new-dir> | verify <bundle> | restore <bundle> <new-dir> | restore-db <snapshot.sqlite> <new-dir>');
+    throw new Error('Usage: npm run recovery -- export <new-dir> | verify <bundle> | restore <bundle> <new-dir> | restore-db <snapshot.sqlite> <new-dir> | keygen <new-key> | seal <bundle> <new-file> <key> | verify-sealed <file> <key> | restore-sealed <file> <new-dir> <key>');
   }
-  process.umask(0o077);
   const src = path.resolve(source);
   if (command === 'export') {
     console.log('Exported apps:', await exportBundle(src, require('../server/src/config')));
@@ -185,4 +201,4 @@ if (require.main === module) main(process.argv.slice(2)).catch(error => {
   console.error(error.message);
   process.exitCode = 1;
 });
-module.exports = { verifyBundle, exportBundle, restore };
+module.exports = { walk, verifyBundle, exportBundle, restore };

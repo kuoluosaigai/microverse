@@ -6,7 +6,7 @@ const { getAppsDir } = require('../utils/path-helper');
 const Update = require('./update-manager');
 const { listSnapshots, mirrorTarget } = require('./snapshots');
 const { read } = require('../utils/atomic-json');
-const { statusFile } = require('./platform-snapshots');
+const { statusFile, inspectMirror } = require('./platform-snapshots');
 const notifications = require('./notifications');
 const policy = require('./update-policy');
 
@@ -56,17 +56,30 @@ async function inspectDisks(paths = locations(), thresholdMb = deployment.diskWa
 function monitor() {
   const previous = new Map();
   return async function check(disks, notify = policy.notifyDisk) {
+    const persistent = notify === policy.notifyDisk && require('../config').automation.notifyUrl;
+    if (persistent) {
+      const saved = await notifications.diskState().catch(() => null);
+      if (saved) {
+        previous.clear();
+        for (const { volume, observed } of saved) previous.set(volume, observed);
+      }
+    }
+    const recover = async (volume, freeMb, thresholdMb) => {
+      if (persistent && await notifications.cancelUnsent(volume)) return 'superseded';
+      return notify('disk_recovered', volume, freeMb, thresholdMb);
+    };
     for (const { volume, locations = [], status, freeMb, thresholdMb } of disks) {
       // A previously unavailable path can rejoin a device already counted.
       for (const alias of locations) {
         if (alias !== volume && previous.get(alias) && status === 'ok') {
-          await notify('disk_recovered', alias, freeMb, thresholdMb);
+          await recover(alias, freeMb, thresholdMb);
           previous.delete(alias);
         }
       }
       const old = previous.get(volume) || 'ok';
       if (old === status) continue;
-      const delivery = await notify(status === 'ok' ? 'disk_recovered' : status, volume, freeMb, thresholdMb);
+      const delivery = status === 'ok' ? await recover(volume, freeMb, thresholdMb)
+        : await notify(status, volume, freeMb, thresholdMb);
       if (delivery === 'failed') continue;
       if (status === 'ok') previous.delete(volume);
       else previous.set(volume, status);
@@ -76,9 +89,14 @@ function monitor() {
 
 let timer;
 const check = monitor();
+let checking;
+function refreshDisks() {
+  checking ??= inspectDisks().then(disks => check(disks)).finally(() => { checking = null; });
+  return checking;
+}
 function start() {
   if (timer) return;
-  const tick = () => inspectDisks().then(disks => check(disks))
+  const tick = () => refreshDisks()
     .catch(() => console.warn('[storage] Disk check failed'));
   timer = setInterval(tick, 300000);
   timer.unref();
@@ -90,7 +108,7 @@ function stop() {
   timer = null;
 }
 
-const problems = new Set(['ci_failed', 'ci_unavailable', 'unsupported', 'unreachable', 'blocked', 'paused']);
+const problems = new Set(['ci_failed', 'ci_unavailable', 'unsupported', 'unreachable', 'blocked', 'paused', 'quarantined']);
 async function report(now = Date.now()) {
   const items = [];
   const disks = await inspectDisks();
@@ -102,6 +120,9 @@ async function report(now = Date.now()) {
     listSnapshots(dir).catch(() => null), read(statusFile(dir)).catch(() => null),
     notifications.history().catch(() => null), require('./release-progress').summary()
   ]);
+  for (const row of releases) {
+    if (row.cleanupAttempts) items.push({ appId: row.id, name: row.name, code: 'cleanup_pending', action: 'history' });
+  }
   if (!deliveries || deliveries.some(row => row.state === 'failed')) {
     items.push({ code: 'delivery_error', action: 'storage' });
   }
@@ -111,7 +132,9 @@ async function report(now = Date.now()) {
   }
   if (deployment.snapshotMirror) {
     try {
-      const volume = await mirrorTarget(path.join(dir, 'snapshot'), deployment.snapshotMirror, deployment);
+      const volume = last?.savedAt ? await inspectMirror(dir, last, deployment)
+        : await mirrorTarget(path.join(dir, 'snapshot'), deployment.snapshotMirror, deployment);
+      if (last?.mirrorError) items.push({ code: 'mirror_error', action: 'storage' });
       if (volume.sameDevice) items.push({ code: 'mirror_local', action: 'storage' });
     } catch { items.push({ code: 'mirror_error', action: 'storage' }); }
   }
@@ -151,9 +174,12 @@ async function report(now = Date.now()) {
   return { items, disks, releases, deliveries: deliveries || [], snapshots: {
     count: snapshots?.length ?? null, keep: deployment.snapshotKeep, hours: deployment.snapshotHours,
     savedAt: last?.savedAt, mirroredAt: deployment.snapshotMirror ? last?.mirroredAt : undefined,
+    mirrorCheckedAt: deployment.snapshotMirror ? last?.mirrorCheckedAt : undefined,
+    repairedAt: deployment.snapshotMirror ? last?.repairedAt : undefined, repairs: last?.repairCount || 0,
+    restores: last?.restoreCount || 0, restoreFailures: last?.restoreFailures || 0,
     verifiedAt: last?.verifiedAt, bundleAt: deployment.recoveryBundle ? last?.bundleAt : undefined,
     mirror: !!deployment.snapshotMirror
   }, checkedAt: now };
 }
 
-module.exports = { report, inspectDisks, monitor, start, stop };
+module.exports = { report, inspectDisks, monitor, start, stop, refreshDisks };

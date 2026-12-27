@@ -38,6 +38,10 @@ async function replicate(dir, name, status, now, options) {
     const result = await mirror(path.join(dir, name), options.snapshotMirror, options);
     status.sameDevice = result.sameDevice;
     status.mirroredAt = now;
+    status.mirrorCheckedAt = now;
+    status.mirrorBytes = (await fs.stat(path.join(dir, name))).size;
+    status.mirrorFile = name;
+    status.mirrorError = false;
   }
   status.outcome = 'success';
   try { await prune(dir, options.snapshotKeep, name); }
@@ -101,6 +105,48 @@ async function rehearse(dir, source, databaseOnly = true) {
   } finally { await fs.rm(scratch, { recursive: true, force: true }); }
 }
 
+// Check the actual image each tick, even after this month's drill passed.
+// A missing or damaged replica can be repaired without rotating the source.
+async function inspectMirror(dir, status, options, deep = false) {
+  const name = filename(status.savedAt);
+  const source = path.join(dir, name);
+  const target = await mirrorTarget(source, options.snapshotMirror, options);
+  const file = path.join(target.dir, name);
+  const image = await fs.lstat(file);
+  if (!image.isFile() || name !== status.mirrorFile || image.size !== status.mirrorBytes) {
+    throw new Error('Missing or changed snapshot image');
+  }
+  if (deep) await verifyDatabase(file);
+  return target;
+}
+
+async function checkReplica(dir, status, options, now) {
+  const latest = filename(status.savedAt);
+  const deep = status.mirrorError || !status.mirrorCheckedAt || now - status.mirrorCheckedAt >= 6 * 3600000;
+  try {
+    await inspectMirror(dir, status, options, deep);
+    if (deep) status.mirrorCheckedAt = now;
+    if (!deep && !status.mirrorError) return;
+    status.mirrorError = false;
+  } catch {
+    status.mirrorError = true;
+    status.mirrorFaultAt = now;
+    try {
+      // A later repair must not overwrite a good copy with damaged local data.
+      const local = path.join(dir, latest);
+      await verifyDatabase(local);
+      if (status.mirrorFile === latest && (await fs.stat(local)).size !== status.mirrorBytes) {
+        throw new Error('Local snapshot changed');
+      }
+      await replicate(dir, latest, status, now, options);
+      status.repairedAt = now;
+      status.repairCount = (status.repairCount || 0) + 1;
+    } finally { await publish(statusFile(dir), status); }
+    return;
+  }
+  await publish(statusFile(dir), status);
+}
+
 async function run(dir, source = database.path, now = Date.now(), options = deployment) {
   const previous = await read(statusFile(dir));
   if (!previous?.savedAt || now - previous.savedAt >= options.snapshotHours * 3600000 ||
@@ -111,12 +157,7 @@ async function run(dir, source = database.path, now = Date.now(), options = depl
   try {
     const status = await read(statusFile(dir));
     const latest = filename(status.savedAt);
-    // Retry a failed copy using the existing verified image. An offline
-    // mount must not cause a new full local snapshot every 15 minutes.
-    if (status.outcome === 'failed' && status.attemptedAt === status.savedAt) {
-      await replicate(dir, latest, status, now, options);
-      await publish(statusFile(dir), status);
-    }
+    if (options.snapshotMirror) await checkReplica(dir, status, options, now);
     if (status.verifiedAt && month(status.verifiedAt) === month(now) &&
         (!options.recoveryBundle || (status.bundleAt && month(status.bundleAt) === month(now)))) return;
     const local = path.join(dir, latest);
@@ -126,12 +167,18 @@ async function run(dir, source = database.path, now = Date.now(), options = depl
       await rehearse(dir, image);
       status.verifiedAt = now;
       if (options.recoveryBundle) {
-        await rehearse(dir, await fs.realpath(options.recoveryBundle), false);
+        const bundle = await fs.realpath(options.recoveryBundle);
+        if (options.recoveryKey) {
+          await require('../../../scripts/recovery-archive').unseal(bundle, options.recoveryKey, dir,
+            source => rehearse(dir, source, false));
+        } else await rehearse(dir, bundle, false);
         status.bundleAt = now;
       }
       status.restoreFailed = false;
+      status.restoreCount = (status.restoreCount || 0) + 1;
     } catch (error) {
       status.restoreFailed = true;
+      status.restoreFailures = (status.restoreFailures || 0) + 1;
       throw error;
     } finally { await publish(statusFile(dir), status); }
   } finally { await release(); }
@@ -154,4 +201,4 @@ function start() {
 }
 function stop() { clearInterval(timer); timer = null; }
 
-module.exports = { create, run, start, stop, rehearse, copyDatabase, statusFile };
+module.exports = { create, run, start, stop, rehearse, copyDatabase, statusFile, inspectMirror };

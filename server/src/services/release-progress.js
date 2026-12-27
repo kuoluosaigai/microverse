@@ -36,11 +36,13 @@ async function preview(app, dir, sha) {
 async function summary() {
   const rows = await dbAll(`SELECT a.id, a.name, a.path, a.status, g.deployed_commit AS confirmed,
     r.base_sha AS previous, r.target_sha AS candidate, r.phase, r.started, r.deadline, r.finished,
-    r.peak_cpu AS peakCpu, r.peak_memory AS peakMemory, s.port
+    r.peak_cpu AS peakCpu, r.peak_memory AS peakMemory, s.port, r.trace, c.attempts AS cleanupAttempts, c.retry_at AS retryAt
     FROM apps a JOIN app_git_source g ON g.app_id=a.id
     LEFT JOIN release_progress r ON r.app_id=a.id
+    LEFT JOIN release_cleanup c ON c.app_id=a.id
     LEFT JOIN release_slots s ON s.app_id=a.id AND s.path=a.path WHERE a.blue_green=1 ORDER BY a.name`);
   return Promise.all(rows.map(async ({ port, path, ...row }) => {
+    if (row.trace) row.trace = JSON.parse(row.trace);
     row.color = require('node:path').basename(path) === '.mv-' + row.id + '-' + row.name + '-green'
       ? 'green' : 'blue';
     if (row.status !== 'running' || !port) return row;

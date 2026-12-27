@@ -83,6 +83,33 @@ const receiver = require('node:http').createServer(async (req, res) => {
   res.writeHead(204).end();
 });
 
+async function interruptDrain(id) {
+  const child = require('node:child_process').spawn(process.execPath, ['-e', `
+    const progress = require('./server/src/services/release-progress');
+    const phase = progress.phase;
+    progress.phase = async (...args) => {
+      await phase(...args);
+      if (args[1] === 'draining') process.exit(45);
+    };
+    require('./server/src/services/deploy-jobs').logDir = () => process.env.REHEARSAL_LOGS;
+    require('./server/src/db').dbReady.then(() =>
+      require('./server/src/services/update-scheduler').syncApp(Number(process.env.REHEARSAL_ID))
+    ).then(() => process.exit(1));
+  `], {
+    cwd: path.join(__dirname, '..'), stdio: 'inherit',
+    env: { ...process.env, REHEARSAL_LOGS: Jobs.logDir(), REHEARSAL_ID: String(id) }
+  });
+  const [code] = await require('node:events').once(child, 'exit');
+  assert.equal(code, 45, 'release did not reach drain');
+  const bg = require('../server/src/services/blue-green');
+  const result = await Jobs.reconcileOnBoot({ onInterrupted: bg.recoverInterrupted });
+  assert.equal(result.converged, 1);
+  assert.equal((await queries.getDeployJob(id)).status, 'succeeded');
+  assert.equal((await queries.getAppGitSource(id)).auto_update, 1);
+  assert.ok((await queries.getDeploymentHistory(id)).every(item => item.status === 'succeeded'));
+  console.log('Recovered a confirmed release after process exit during drain');
+}
+
 async function checkStaticRecovery() {
   const fixture = path.join(root, 'static');
   fs.mkdirSync(fixture);
@@ -106,7 +133,7 @@ async function checkStaticRecovery() {
   fs.writeFileSync(path.join(fixture, 'ready.txt'), 'green');
   commit('commit', '-qam', 'New static release');
   const good = commit('rev-parse', 'HEAD');
-  await scheduler.syncApp(app.id);
+  await interruptDrain(app.id);
   assert.equal((await queries.getAppGitSource(app.id)).deployed_commit, good);
   assert.equal(await (await fetch(url)).text(), 'green');
   const before = await queries.getAppById(app.id);
@@ -121,7 +148,16 @@ async function checkStaticRecovery() {
   fs.writeFileSync(path.join(fixture, 'ready.txt'), 'candidate');
   commit('commit', '-qam', 'Lose readiness after receiving traffic');
   const candidate = commit('rev-parse', 'HEAD');
-  const job = scheduler.syncApp(app.id);
+  const original = PM.deleteProcess;
+  let failed = false;
+  PM.deleteProcess = async function (name) {
+    if (!failed && name === app.name + '.blue') {
+      failed = true;
+      throw new Error('Simulated retirement failure');
+    }
+    return original.call(this, name);
+  };
+  const job = scheduler.syncApp(app.id).finally(() => { PM.deleteProcess = original; });
   const deadline = Date.now() + 30000;
   let live;
   do {
@@ -134,6 +170,14 @@ async function checkStaticRecovery() {
     fs.unlinkSync(path.join(live.path, 'ready.txt'));
     assert.equal(await read(), 404);
   } finally { await job; }
+  assert.ok(failed);
+  const hasIssue = async () => (await require('../server/src/services/operations').report()).items
+    .some(item => item.appId === app.id && item.code === 'cleanup_pending');
+  assert.ok(await hasIssue());
+  await require('../server/src/services/release-cleanup').retry(Date.now() + 30000);
+  assert.ok(!await hasIssue());
+  assert.ok(!(await PM.getAllProcessStatus()).some(item => item.name === app.name + '.blue'));
+  console.log('Retried old-worker cleanup without touching the serving version');
   const recovered = await queries.getAppGitSource(app.id);
   assert.equal(recovered.auto_update, 0);
   assert.equal(recovered.deployed_commit, good);
@@ -222,7 +266,11 @@ async function run() {
     assert.notEqual(green.path, initial.path);
     assert.equal(green.port, initial.port);
     assert.match(await (await get('/')).text(), /release-marker/);
-    console.log('Promoted green', stable);
+    const release = (await require('../server/src/services/release-progress').summary()).find(r => r.id === id);
+    const timeline = release.trace.stages.map(s => s.name);
+    for (const step of ['preflight','install','build','launch','observing','draining']) assert.ok(timeline.includes(step));
+    assert.ok(release.trace.stages.every(s => s.end >= s.at));
+    console.log('Promoted green', stable, timeline.join('/'));
     // Break only the temporary clone. This build completes but cannot serve.
     fs.appendFileSync(path.join(repo, 'scripts/precompress.mjs'),
       "\nawait (await import('node:fs/promises')).unlink(new URL('../dist/index.html', import.meta.url))\n");
@@ -252,7 +300,8 @@ async function run() {
   await Deploy.stopApp(id);
   assert.equal((await queries.releaseSlots(id)).length, 0);
   await checkStaticRecovery();
-  assert.deepEqual(notifications.map(n => [n.event, n.app, n.status]), [
+  assert.equal(notifications.filter(n => n.step === 'cleanup').length, 1);
+  assert.deepEqual(notifications.filter(n => n.step !== 'cleanup').map(n => [n.event, n.app, n.status]), [
     ['update_failed', 'cross-chat', 'failed'], ['update_failed', 'static-check', 'failed'],
     ['update_failed', 'static-check', 'failed']
   ]);

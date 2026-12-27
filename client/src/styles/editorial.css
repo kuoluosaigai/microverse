@@ -330,3 +330,12 @@
   .release-head button { margin-left: 0; }
   .delivery-log li { display: flex; flex-direction: column; }
 }
+
+.log-sources { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 12px 0; }
+.log-sources [aria-pressed="true"] { color: var(--accent); text-decoration: underline; text-underline-offset: 5px; }
+.release-capacity, .release-trace { margin-top: 10px; line-height: 1.6; overflow-wrap: anywhere; }
+.release-trace summary { cursor: pointer; width: fit-content; }
+.release-trace ol { border-left: 1px solid var(--rule); padding: 0 0 0 14px; }
+.release-trace li { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.release-trace li span:first-child { margin-right: auto; }
+.release-trace li span:not(:first-child) { font: 12px var(--mono); }

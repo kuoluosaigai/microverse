@@ -536,7 +536,11 @@ function GitModal({ open, app, onClose, onChanged, afterClose }) {
                 </Button>
                 <Button
                   type="primary"
-                  onClick={() => pull()}
+                  onClick={() => source.rejectedCommit ? Modal.confirm({
+                    title: t('git.retryRejected', { sha: shortSha(source.rejectedCommit) }),
+                    content: t('git.retryHelp'),
+                    onOk: () => pull()
+                  }) : pull()}
                   loading={pulling}
                   disabled={busy || source.lastStatus === 'updating'}
                 >

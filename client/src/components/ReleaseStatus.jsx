@@ -34,6 +34,9 @@ export default function ReleaseStatus({ report, onDialog }) {
         <div className="release-head">
           <strong>{row.name}</strong>
           <span className="release-phase">{t('release.' + phase)}</span>
+          {!!row.cleanupAttempts && <span role="status">{t('release.cleanup', {
+            attempts: row.cleanupAttempts, time: new Date(row.retryAt).toLocaleTimeString(),
+          })}</span>}
           {live && row.deadline && !row.finished &&
             <span>{t('release.remaining', { seconds: Math.max(0, Math.ceil((row.deadline - now) / 1000)) })}</span>}
           <button type="button" className="text-link"
@@ -47,10 +50,33 @@ export default function ReleaseStatus({ report, onDialog }) {
           {row.connections != null && <span>{t('release.connections', { active: row.connections, old: row.remaining })}</span>}
         </div>
         <ReleaseNumbers item={row} now={now} />
+        {row.trace && <ReleaseTimeline trace={row.trace} now={row.finished || now} />}
         {row.gateway && <div className="release-numbers">{t('release.gateway', row.gateway)}</div>}
       </article>
     })}
   </section>
+}
+
+function ReleaseTimeline({ trace, now }) {
+  const { t } = useTranslation()
+  const capacity = trace.capacity
+  return <>
+    {capacity && <div className={'release-capacity' + (capacity.warning ? ' accent' : '')}>
+      <span>{t('release.capacity', { ...capacity, workerMb: capacity.workerMb ?? '—',
+        checkoutMb: (capacity.partial ? '≥' : '') + capacity.checkoutMb })}</span>
+      {capacity.warning && <strong> · {t(capacity.blocked ? 'release.blockedCapacity' : 'release.lowCapacity')}</strong>}
+    </div>}
+    <details className="release-trace">
+      <summary>{t('release.timeline')}</summary>
+      <ol>{trace.stages.map((step, index) => (
+        <li key={index}>
+          <span>{t(['release.' + step.name, 'appCard.deploy.step.' + step.name])}</span>
+          <span>{(Math.max(0, (step.end || now) - step.at) / 1000).toFixed(1)} s</span>
+          <span>{step.cpu != null && 'CPU ' + step.cpu + '% · '}{step.memoryMb ?? '—'} MiB</span>
+        </li>
+      ))}</ol>
+    </details>
+  </>
 }
 
 export function ContinuityStatus({ report }) {
@@ -62,6 +88,8 @@ export function ContinuityStatus({ report }) {
       <span>{t('release.local', { hours: data.hours })} · {when(data.savedAt)}</span>
       {data.mirror && <span>{t('issues.mirror')} · {when(data.mirroredAt)}</span>}
       <span>{t('release.verified')} · {when(data.verifiedAt)}</span>
+      {data.mirror && <span>{t('release.inspection', { n: data.repairs || 0 })} · {when(data.mirrorCheckedAt)}</span>}
+      {data.restores != null && <span>{t('release.restoreCounts', data)}</span>}
       {data.bundleAt && <span>{t('release.bundle')} · {when(data.bundleAt)}</span>}
     </div>}
     {!!report.deliveries?.length && <div className="delivery-log">

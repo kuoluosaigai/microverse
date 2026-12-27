@@ -91,3 +91,38 @@ test('a pending disk alarm is superseded on recovery', async t => {
   await queue.enqueue({ event: 'disk_recovered', volume: 'database' }, 100, async () => ({ ok: true }));
   assert.deepEqual((await queue.history()).map(e => e.state), ['delivered', 'superseded']);
 });
+
+test('restart reconciles current free space before retry and recovers only acknowledged alarms', async t => {
+  const { automation } = require('../../config');
+  const queue = require('../../services/notifications');
+  const original = automation.notifyUrl;
+  t.after(() => { automation.notifyUrl = original; });
+  automation.notifyUrl = 'https://notify.example.test/restart';
+  const events = [];
+  t.mock.method(global, 'fetch', async (_, init) => {
+    events.push(JSON.parse(init.body).event);
+    return { ok: events.length > 1 };
+  });
+  const low = [{ volume: 'apps', status: 'disk_low', freeMb: 68, thresholdMb: 1024 }];
+  const ok = [{ ...low[0], status: 'ok', freeMb: 4100 }];
+  await ops.monitor()(low);
+  const [pending] = await queue.history();
+  await queue.retry(pending.due + 1, fetch, () => ops.monitor()(ok));
+  assert.deepEqual(events, ['disk_low']);
+  assert.equal((await queue.history())[0].state, 'superseded');
+  await ops.monitor()(low);
+  await ops.monitor()(low);
+  await ops.monitor()(ok);
+  await ops.monitor()(ok);
+  assert.deepEqual(events, ['disk_low', 'disk_low', 'disk_recovered']);
+});
+
+test('log source selection is scoped to a blue/green app and its owned slots', async () => {
+  const agent = await adminAgent();
+  const app = await Apps.createApp('stream-demo', 'npm', { url: 'https://github.com/test/stream' });
+  const url = '/api/apps/' + app.id + '/logs/stream?source=';
+  await agent.get(url + 'gateway').expect(400);
+  await queries.setHealth(app.id, '/', '200', true, 1);
+  await agent.get(url + 'other').expect(400);
+  await agent.get(url + 'green').expect(404);
+});

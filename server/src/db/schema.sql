@@ -323,3 +323,26 @@ BEGIN
     FROM job_samples WHERE app_id=NEW.app_id)
     WHERE history_id=(SELECT history_id FROM job_samples WHERE app_id=NEW.app_id);
 END;
+
+-- A retirement is independent of the release outcome. The owner fences a
+-- short PM2 operation against deployment claims on other cluster workers.
+CREATE TABLE IF NOT EXISTS release_cleanup (
+  app_id INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+  token TEXT NOT NULL, active_dir TEXT NOT NULL, retired_dir TEXT NOT NULL,
+  generation INTEGER NOT NULL, worker_pid INTEGER, owner INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rejected_revisions (
+  app_id INTEGER PRIMARY KEY REFERENCES app_git_source(app_id) ON DELETE CASCADE,
+  revision TEXT NOT NULL, rejected_at INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS clear_rejected_revision AFTER UPDATE OF deployed_commit ON app_git_source
+WHEN NEW.last_status='success' BEGIN
+  DELETE FROM rejected_revisions WHERE app_id=NEW.app_id AND revision=NEW.deployed_commit;
+  UPDATE app_update_status SET outcome=NULL, checked_at=NULL
+    WHERE app_id=NEW.app_id AND outcome='quarantined';
+END;
+CREATE TRIGGER IF NOT EXISTS clear_rebound_revision AFTER UPDATE OF url,branch ON app_git_source
+WHEN OLD.url<>NEW.url OR OLD.branch<>NEW.branch BEGIN
+  DELETE FROM rejected_revisions WHERE app_id=NEW.app_id;
+END;

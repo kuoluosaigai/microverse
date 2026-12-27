@@ -11,6 +11,7 @@ function AppLogs() {
   const { id } = useParams()
   const { t } = useTranslation()
 
+  const [source, setSource] = useState('active')
   const [app, setApp] = useState(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [lines, setLines] = useState([])
@@ -49,7 +50,7 @@ function AppLogs() {
   // Open the SSE stream; re-open whenever streamTick changes (Retry).
   useEffect(() => {
     setStatus('live')
-    const es = new EventSource(appLogsStreamUrl(id), { withCredentials: true })
+    const es = new EventSource(appLogsStreamUrl(id, 100, source), { withCredentials: true })
 
     const markLive = () => {
       lastLineAtRef.current = Date.now()
@@ -70,7 +71,7 @@ function AppLogs() {
     es.onerror = () => setStatus('disconnected')
 
     return () => es.close()
-  }, [id, streamTick])
+  }, [id, streamTick, source])
 
   // LIVE vs IDLE: no line for IDLE_AFTER_MS while connected => idle.
   useEffect(() => {
@@ -118,6 +119,14 @@ function AppLogs() {
       </h1>
       <div className="lead">{t('appLogs.lead')}</div>
 
+      {!!app?.blue_green && <div className="log-sources">
+        {['active', 'gateway', 'blue', 'green'].map(key => (
+          <button type="button" key={key} className="text-link" aria-pressed={source === key}
+            onClick={() => { if (source !== key) { setLines([]); setSource(key) } }}>
+            {t('appLogs.' + key)}
+          </button>
+        ))}
+      </div>}
       <div className="log-view" ref={scrollRef} onScroll={handleScroll}>
         {lines.length === 0 ? (
           <div className="log-empty">{t('appLogs.empty')}</div>

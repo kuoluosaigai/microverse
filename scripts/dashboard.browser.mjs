@@ -229,3 +229,28 @@ test('live releases show the serving SHA, retry status and matching backup in hi
   await release.locator('.release-head button').click()
   await page.getByText('microverse-' + now + '.zip').waitFor()
 })
+
+test('a healthy observation is not a restart prompt or an issue, and timeline is readable on mobile', async t => {
+  const now = Date.now()
+  const page = await openDashboard(t, {
+    loggedIn: true, apps: [{
+      id: 1, name: 'chat', status: 'running', deploy_type: 'npm', blue_green: 1,
+      git: { pending_restart: 'b'.repeat(40), deployed_commit: 'a'.repeat(40), last_status: 'updating' },
+      deploy: { live: true, status: 'running', step: 'proxy', kind: 'pull' },
+    }],
+    issues: { items: [], disks: [], snapshots: { count: 1, keep: 7 }, checkedAt: now,
+      releases: [{ id: 1, name: 'chat', phase: 'observing', color: 'green', status: 'running',
+        candidate: 'b'.repeat(40), previous: 'a'.repeat(40), started: now - 5000, deadline: now + 25000,
+        trace: { stages: [{ name: 'launch', at: now - 2500, end: now - 1500, memoryMb: 512, cpu: 17 }] } }],
+    },
+  })
+  await page.setViewportSize({ width: 390, height: 850 })
+  const row = page.locator('.app-row')
+  assert.match(await row.innerText(), /接流观察中/)
+  assert.doesNotMatch(await row.innerText(), /待启动|更新反向代理/)
+  await page.locator('.release-trace summary').click()
+  assert.match(await page.locator('.release-trace ol').innerText(), /512 MiB/)
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await page.locator('.list-tools input[type=checkbox]').check()
+  assert.equal(await row.count(), 0)
+})

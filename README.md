@@ -355,6 +355,12 @@ This is opt-in for trusted hosted apps. Platform upgrades still use PM2 reloads.
 5. After confirmation, existing connections have `BLUE_GREEN_DRAIN_MS=15000` (0–300000 ms) to drain. The gateway attempts close code 1012 for recognized WebSockets at complete frame boundaries. Clients must reconnect and restore session state. Database changes survive rollback. Stop and start existing blue/green apps once during maintenance to load the new gateway and connection statistics.
 6. The dashboard shows both revisions, phase, countdown, connection counts and gateway statistics. History includes duration, sampled PM2 peaks and the scheduled ZIP filename matching the revision. Short jobs can miss sampling. The peaks exclude separate build processes.
 
+During observation the dashboard distinguishes the candidate serving requests from the confirmed commit. After a crash during drain, startup checks the directory, SHA, phase, worker and public port. Failed worker removal raises a separate cleanup issue and a first-failure notification. Retries start after 15 seconds and double up to 15 minutes. They verify the route, release generation and worker PID. If the PID changed, inspect PM2 and ports before a maintenance stop and start. Logs offer the active worker at connection time, gateway, blue or green. Reconnect after cutover to follow the new active worker.
+
+A failed automatic deployment pauses updates. Once re-enabled, automation skips the last rejected commit and can deploy a new head. Confirm a manual pull in Git to retry the current branch head. Capacity and cleanup failures do not quarantine a commit.
+
+Preflight estimates one more checkout and worker using up to 12,000 entries and the latest app memory sample. Partial estimates are marked ≥. Set `BLUE_GREEN_RESERVE_DISK_MB` and `BLUE_GREEN_RESERVE_MEMORY_MB` to require remaining headroom in MiB before fetching. Each defaults to 0 for advice only. Expand the release timeline for elapsed time and sampled host CPU and memory peaks during installation, builds and overlap. Host readings include other processes and can miss brief spikes. Use actual build observations when setting reserves.
+
 Routes are cached for two seconds per gateway epoch and generation. Only transient SQLite contention permits reuse of a route under ten seconds old in the same generation. Cutovers and shutdown invalidate the cache. Git, npm builds and PM2 inherit separate allowlists. Set runtime variables explicitly per app and keep build configuration in the project.
 
 ### Operations and snapshots
@@ -364,8 +370,10 @@ Routes are cached for two seconds per gateway epoch and generation. Only transie
 - Scheduled ZIPs check the live directory, generation and commit before and after compression. A deployment, unconfirmed version or concurrent switch defers publication and preserves the previous archive. Git archives include `revision` in `microverse-manifest.json`. Manual exports return HTTP 409 during publication or pending activation.
 - The platform database is snapshotted every `SNAPSHOT_INTERVAL_HOURS=24` (1–720) and before upgrades. Once per UTC month the latest image is restored into an empty temporary directory using the mirror if configured. The dashboard reports local, mirror and recovery timestamps. The drill compares administrator records, app identities and proxy mappings. Optionally set `SNAPSHOT_RECOVERY_BUNDLE` to the absolute directory of a trusted offline export to also restore and verify app and runtime files. Refresh the bundle separately and budget space for a full copy. The scheduled drill creates no sessions and starts no apps.
 - `SNAPSHOT_KEEP=7` limits local snapshots in `data/backups/`. Optionally set `SNAPSHOT_MIRROR_DIR` to a private existing absolute mount path. To verify identity, set `SNAPSHOT_MIRROR_ID=backup01` and write the same ID into a regular `.microverse-volume` file there. Set `SNAPSHOT_REQUIRE_SEPARATE_VOLUME=true` to reject the local snapshot device. Mirror failure blocks pruning and unattended upgrades. The scheduler retries copying. Manage remote retention and encryption separately.
+- Every 15 minutes the scheduler checks the latest mirrored file, mount, type and size. It runs SQLite `quick_check` every six hours. Missing or damaged replicas are copied again after verifying the local snapshot. The dashboard counts repairs, successful restore drills and failed drills.
+
 - Configured notifications use a separate SQLite queue beside the platform database. Backoff is 15 seconds, 1 minute, 5 minutes and 15 minutes, with five attempts total. Deduplicate using `Idempotency-Key`. The dashboard lists ten recent events. Changing the destination cancels outstanding retries for the previous URL.
-- Volumes are checked every five minutes. `DISK_WARN_MB=1024` sets the minimum free MiB. When configured, `UPDATE_NOTIFY_URL` receives `disk_low`, `disk_unavailable` and `disk_recovered` transitions with a volume label, free space and threshold. Checks restart with the process. Low space never triggers automatic removal of app data.
+- Volumes are checked every five minutes. `DISK_WARN_MB=1024` sets the minimum free MiB. When configured, `UPDATE_NOTIFY_URL` receives `disk_low`, `disk_unavailable` and `disk_recovered` transitions with a volume label, free space and threshold. Checks run on restart and before retrying delivery. Once space recovers, pending alarms are cancelled. A recovery event is sent only for an acknowledged alarm. Low space never triggers automatic removal of app data.
 
 ### Restore on a fresh host
 
@@ -383,9 +391,24 @@ npm run recovery -- restore-db /private/snapshot.sqlite /private/mv-metadata
 
 Use new destination directories. Review and merge the generated `paths.env` into the target configuration. Apps are stopped, ports cleared and automatic updates disabled. Restore app files and runtime data separately for metadata-only restores. Check login, credentials, external paths, routing and each app before moving traffic and enabling updates. Retain the old instance until verified.
 
+#### Encrypt a full migration bundle
+
+Create private key and backup directories outside the plain export. Run `keygen` once and keep an offline copy of the key separate from the archive. Loss of the key prevents recovery. To rotate it, generate a fresh key, seal and verify again, and retain old keys until their archives expire.
+
+```bash
+npm run recovery -- keygen /private/keys/recovery.mvkey
+npm run recovery -- seal /private/mv-bundle /backups/mv.mvbackup /private/keys/recovery.mvkey
+npm run recovery -- verify-sealed /backups/mv.mvbackup /private/keys/recovery.mvkey
+npm run recovery -- restore-sealed /backups/mv.mvbackup /private/mv-restored /private/keys/recovery.mvkey
+```
+
+`seal` uses AES-256-GCM and requires a filesystem supporting hard links. Existing destinations are never overwritten. Protect or remove the original plaintext after verification. Allow temporary space for decryption and extraction. Contents are authenticated before extraction. For monthly drills, point `SNAPSHOT_RECOVERY_BUNDLE` at the encrypted file and `SNAPSHOT_RECOVERY_KEY_FILE` at a separate key file (absolute paths, Unix mode 600 for the key). The service account needs read access. Protect routine SQLite snapshots and app ZIPs separately.
+
 ### Release rehearsal
 
 Run `npm run rehearse:releases -- ../kuoluosaigai` with a trusted checkout, Git, Chromium (`npx playwright install chromium`) and network access for dependencies. A temporary Git clone, private PM2 daemon and SQLite database exercise two-browser chat across cutover, WebSocket 1012 and reconnection, rejection of a 503 candidate, public availability, local rollback, queued ZIP contents and SHA, rollback after lost readiness, timed static recovery and pause notifications. **Release rehearsal** runs separately from main verification on GitHub Actions each Sunday at 20:17 UTC and supports manual dispatch.
+
+The rehearsal also interrupts a confirmed release during drain and simulates a failed worker deletion. Run `npm run bench:gateway -- 60 12` for repeated switches between two loopback fixtures with a disposable database. Arguments are seconds (5–3600) and concurrent clients (1–64). Counts, failures and latency percentiles measure local fresh connections only.
 
 ## Usage
 

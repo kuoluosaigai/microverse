@@ -91,7 +91,11 @@ paths:
         Returns items with code, action, optional appId/name or volume, disks with freeMb and thresholdMb, and checkedAt in epoch milliseconds.
         releases lists blue/green apps by color, phase, confirmed/previous/candidate SHA, started, deadline, finished,
         connection counts, sampled peakCpu and peakMemory, and gateway counters including maxLookupMs and maxConnectMs when available.
-        snapshots includes count, keep, hours, savedAt, mirroredAt, verifiedAt and optional bundleAt.
+        On a failed retirement, cleanup_pending includes an appId. Its release has cleanupAttempts and retryAt.
+        Optional trace.capacity estimates free diskMb, memoryMb, checkoutMb and workerMb in MiB with partial, warning
+        and blocked flags. trace.stages gives name, at, end, cpu (percent) and memoryMb for host samples.
+        snapshots includes count, keep, hours, savedAt, mirroredAt, verifiedAt, optional bundleAt,
+        mirrorCheckedAt, repairedAt, repairs, restores and restoreFailures.
         deliveries contains up to ten sanitized events with app or volume, state, attempts, updated and due timestamps.
         All timestamps above use epoch milliseconds. Optional fields may be omitted when no measurement exists.
       security: [{ sessionAuth: [] }]
@@ -982,6 +986,10 @@ paths:
           required: false
           schema: { type: integer, default: 100, maximum: 1000, minimum: 1 }
           description: Number of history lines per stream
+        - name: source
+          in: query
+          schema: { type: string, enum: [active, gateway, blue, green], default: active }
+          description: Active worker at connection time. Named sources require blue/green deployment.
       responses:
         '200':
           description: |
@@ -994,8 +1002,9 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        '400': { description: Unknown or unsupported log source }
         '404':
-          description: App not found
+          description: App or selected release not found
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
@@ -1183,7 +1192,9 @@ components:
         url: { type: string, example: "https://github.com/owner/repo" }
         branch: { type: string, example: "main" }
         auto_update: { type: integer, enum: [0, 1], example: 1 }
-        pending_restart: { type: string, description: Optional checkout awaiting activation after a failed restart. }
+        pending_restart: { type: string, description: Candidate during observation or unresolved activation after a failed restart. }
+        releasePhase: { type: string, description: Last known blue/green release phase. }
+        cleanupAttempts: { type: integer, minimum: 1 }
         deployed_commit: { type: string, nullable: true, example: "3f2a9c1..." }
         remote_commit: { type: string, nullable: true, example: "9b1e0d4..." }
         synced_at: { type: string, nullable: true, example: "2026-07-12 03:26:23" }
@@ -1199,6 +1210,7 @@ components:
         url: { type: string, example: "https://github.com/owner/repo" }
         branch: { type: string, example: "main" }
         autoUpdate: { type: boolean, example: true }
+        rejectedCommit: { type: string, description: Revision skipped by automatic updates after a failure. }
         diagnostics:
           type: object
           description: Last webhook and automated update observation for this binding
