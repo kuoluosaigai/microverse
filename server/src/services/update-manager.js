@@ -381,7 +381,10 @@ class UpdateManager {
     let outcome = last?.outcome;
     if (paused) outcome = 'paused';
     else if (state?.status === 'running') outcome = 'queued';
-    else if (state?.status === 'success' && Date.parse(state.finishedAt) >= last?.checkedAt) outcome = 'current';
+    else if (Date.parse(state?.finishedAt) >= (last?.checkedAt ?? 0)) {
+      if (state.status === 'success') outcome = 'current';
+      if (state.status === 'deferred') outcome = 'busy';
+    }
     return {
       enabled: config.selfUpdate.enabled && platform, interval, window,
       requireCI: platformCI, workflow, notifications: !!notifyUrl, paused,

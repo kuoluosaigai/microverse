@@ -237,3 +237,13 @@ BEGIN
   UPDATE app_update_status SET outcome = NULL, checked_at = NULL, pending = 0
   WHERE app_id = NEW.app_id;
 END;
+
+-- One bounded record per app. Failed attempts must preserve the last
+-- successful archive time and size, without storing paths or raw errors.
+CREATE TABLE IF NOT EXISTS scheduled_backup_status (
+  app_id INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+  attempted_at INTEGER NOT NULL,
+  outcome TEXT NOT NULL,
+  saved_at INTEGER,
+  bytes INTEGER
+);

@@ -37,6 +37,21 @@ tags:
   - name: Webhooks
     description: Public GitHub push receiver (per-app HMAC, no session)
 paths:
+  /ready:
+    get:
+      tags: [System]
+      summary: Check worker initialization and database access
+      operationId: getReadiness
+      parameters:
+        - in: header
+          name: X-Microverse-Revision
+          schema: { type: string }
+          description: Optional exact Git SHA of the expected worker
+      responses:
+        '204':
+          description: Ready to serve the requested revision
+        '503':
+          description: Not ready or revision mismatch
   /health:
     get:
       tags: [System]
@@ -764,6 +779,16 @@ paths:
         - { name: id, in: path, required: true, schema: { type: integer } }
       responses:
         '200': { description: Newest events first }
+        '404': { description: App not found }
+  /apps/{id}/backup-status:
+    get:
+      tags: [Applications]
+      operationId: getScheduledBackupStatus
+      summary: Latest scheduled backup attempt, result and last successful archive
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "enabled, intervalHours, keep and optional outcome, attemptedAt, lastSuccess (epoch ms), bytes" }
         '404': { description: App not found }
   /apps/{id}/backup-size:
     get:

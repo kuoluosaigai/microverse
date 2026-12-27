@@ -316,6 +316,18 @@
     "saveError": "添加域名失败",
     "deleteError": "移除域名失败"
   },
+  "scheduled": {
+    "title": "定时备份",
+    "every": "每 {{hours}} 小时一次，保留 {{keep}} 份",
+    "last": "上次成功 · {{when}} · {{size}} 字节",
+    "waiting": "暂无执行记录",
+    "success": "备份成功",
+    "capacity": "备份超过恢复容量，已保留旧备份。请检查压缩包和解压大小上限。",
+    "deferred": "备份期间发生部署，已推迟到下一轮检查。",
+    "rotation": "新备份已保存，部分旧备份未能清理。",
+    "failed": "备份失败，请检查磁盘空间、目录权限和服务日志。",
+    "unavailable": "暂时无法读取备份记录"
+  },
   "automation": {
     "platform": "无人值守升级",
     "polling": "定时检查仓库",

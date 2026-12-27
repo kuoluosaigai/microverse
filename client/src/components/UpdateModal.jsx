@@ -68,7 +68,7 @@ function UpdateModal({ version, onClose }) {
         window.setTimeout(() => {
           if (!closedRef.current) window.location.reload()
         }, RELOAD_DELAY_MS)
-      } else if (next?.status === 'failed' || next?.status === 'rolled_back') {
+      } else if (['failed', 'rolled_back', 'deferred'].includes(next?.status)) {
         setStarted(false)
         stopPolling()
       }
@@ -277,6 +277,9 @@ function UpdateModal({ version, onClose }) {
             />
           )}
         </>
+      )}
+      {state?.status === 'deferred' && (
+        <Alert type="info" showIcon message={t('automation.busy')} />
       )}
       {state?.status === 'rolled_back' && (
         <Alert

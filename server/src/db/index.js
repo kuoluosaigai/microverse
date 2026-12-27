@@ -385,6 +385,22 @@ const queries = {
   // Git-source queries (see app_git_source in schema.sql)
   getAppGitSource: (appId) => dbGet('SELECT * FROM app_git_source WHERE app_id = ?', [appId]),
 
+  // The latest history ID also changes when an entire deploy starts and
+  // finishes between two observations of the application.
+  getBackupGuard: id => dbGet(
+    `SELECT (SELECT MAX(id) FROM deployment_history WHERE app_id=a.id) AS generation,
+      (EXISTS(SELECT 1 FROM app_deploy_job WHERE app_id=a.id AND status='running')
+       OR EXISTS(SELECT 1 FROM app_git_source WHERE app_id=a.id AND last_status='updating')) AS busy
+      FROM apps a WHERE a.id=?`, [id]),
+  getBackupStatus: id => dbGet(
+    'SELECT attempted_at AS attemptedAt, outcome, saved_at AS lastSuccess, bytes FROM scheduled_backup_status WHERE app_id=?', [id]),
+  recordBackup: (id, time, outcome, bytes = null) => dbRun(
+    `INSERT INTO scheduled_backup_status(app_id,attempted_at,outcome,saved_at,bytes)
+     SELECT id,?,?,?,? FROM apps WHERE id=?
+     ON CONFLICT(app_id) DO UPDATE SET attempted_at=excluded.attempted_at, outcome=excluded.outcome,
+       saved_at=COALESCE(excluded.saved_at,saved_at), bytes=COALESCE(excluded.bytes,bytes)
+     WHERE excluded.attempted_at >= attempted_at`, [time, outcome, bytes === null ? null : time, bytes, id]),
+
   getUpdateDiagnostics: id => dbGet('SELECT * FROM app_update_status WHERE app_id = ?', [id]),
   noteWebhook: (id, result, verified = false) => dbRun(
     `INSERT INTO app_update_status(app_id, webhook_at, webhook_result, verified_at) VALUES (?, ?, ?, ?)

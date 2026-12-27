@@ -101,3 +101,52 @@ test('deployment history returns only the thirty most recent launches', async ()
   await queries.deleteApp(id);
   assert.equal((await queries.getDeploymentHistory(id)).length, 0);
 });
+
+test('a deployment finishing during compression cannot replace the last scheduled archive', async t => {
+  const app = await AppManager.createApp('backup-race', 'http-server');
+  const original = { ...deployment };
+  const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'scheduled-race-'));
+  t.after(() => {
+    Object.assign(deployment, original);
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  deployment.backupDir = base;
+  deployment.backupKeep = 1;
+  deployment.backupHours = 1;
+  const dir = await storageDir(base, app);
+  const now = Date.now();
+  const url = '/api/apps/' + app.id + '/backup-status';
+  fs.writeFileSync(path.join(app.path, 'index.html'), 'original');
+  await snapshot(app, now);
+  const first = 'microverse-' + now + '.zip';
+  const backup = require('../../services/backup-manager');
+  const create = backup.createBackup.bind(backup);
+  const interleaved = t.mock.method(backup, 'createBackup', async (...args) => {
+    const pid = process.pid;
+    await queries.claimDeployJob({ appId: app.id, kind: 'start', pid, staleMs: 60000 });
+    fs.writeFileSync(path.join(app.path, 'index.html'), 'changed');
+    await queries.finishDeployJob(app.id, { pid, status: 'succeeded' });
+    return create(...args);
+  });
+  await snapshot(app, now + 3600000);
+  assert.deepEqual(fs.readdirSync(dir), [first]);
+  const check = async () => (await agent.get(url).expect(200)).body.data;
+  const deferred = await check();
+  assert.equal(deferred.outcome, 'deferred');
+  assert.equal(deferred.lastSuccess, now);
+  assert.equal(deferred.bytes, fs.statSync(path.join(dir, first)).size);
+  assert.ok(!JSON.stringify(deferred).includes(base));
+  interleaved.mock.restore();
+  deployment.extractLimit = 1;
+  await assert.rejects(snapshot(app, now + 3700000), /capacity/);
+  assert.equal((await check()).outcome, 'capacity');
+  assert.equal((await check()).lastSuccess, now);
+  deployment.extractLimit = original.extractLimit;
+  await snapshot(app, now + 3800000);
+  assert.equal((await check()).outcome, 'success');
+  assert.equal((await check()).lastSuccess, now + 3800000);
+  assert.deepEqual(fs.readdirSync(dir), ['microverse-' + (now + 3800000) + '.zip']);
+  await queries.deleteApp(app.id);
+  await agent.get(url).expect(404);
+  assert.equal(await queries.getBackupStatus(app.id), undefined);
+});

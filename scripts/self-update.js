@@ -68,7 +68,7 @@ if (require.main === module) {
   }
   launch()
     .then((state) => {
-      process.exit(state.status === 'success' ? 0 : 1);
+      process.exit(['success', 'deferred'].includes(state.status) ? 0 : 1);
     })
     .catch((err) => {
       console.error(err && err.message ? err.message : String(err));

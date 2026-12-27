@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Modal, Spin, Input, Checkbox, message } from 'antd'
 import { FolderFilled, FileOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import { getAppFiles, backupAppUrl, setAppHealth, measureBackup, getDeploymentHistory } from '../api/apps'
+import { getAppFiles, backupAppUrl, setAppHealth, measureBackup, getBackupStatus, getDeploymentHistory } from '../api/apps'
 import EnvModal from './EnvModal'
 import GitModal from './GitModal'
 import DeployLogDrawer from './DeployLogDrawer'
@@ -14,6 +14,7 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
   const [open, setOpen] = useState(true)
   const [files, setFiles] = useState(null)
   const [deleteFiles, setDeleteFiles] = useState(false)
+  const [schedule, setSchedule] = useState(null)
   const [estimate, setEstimate] = useState(null)
   const [measuring, setMeasuring] = useState(false)
   const [includeEnv, setIncludeEnv] = useState(true)
@@ -21,6 +22,15 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
   const [codes, setCodes] = useState(app.health_codes || '200')
   const [autoRollback, setAutoRollback] = useState(!!app.auto_rollback)
   const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    if (type !== 'backup' || !open) return
+    let active = true
+    getBackupStatus(app.id)
+      .then(data => { if (active) setSchedule(data) })
+      .catch(() => { if (active) setSchedule({ unavailable: true }) })
+    return () => { active = false }
+  }, [app.id, open, type])
+
   const close = () => setOpen(false)
   const measure = async () => {
     setMeasuring(true)
@@ -172,6 +182,19 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
           close()
         }}
       >
+        {schedule && <div className="update-checks" role="status">
+          <strong>{t('scheduled.title')}</strong>
+          {' · '}{schedule.unavailable ? t('scheduled.unavailable') : schedule.enabled
+            ? t('scheduled.every', { hours: schedule.intervalHours, keep: schedule.keep }) : t('automation.off')}
+          {schedule.enabled && (
+            <div>{t('scheduled.' + (schedule.outcome || 'waiting'))}
+              {schedule.attemptedAt && ' · ' + new Date(schedule.attemptedAt).toLocaleString()}
+            </div>
+          )}
+          {schedule.lastSuccess && <div>{t('scheduled.last', {
+            when: new Date(schedule.lastSuccess).toLocaleString(), size: schedule.bytes.toLocaleString()
+          })}</div>}
+        </div>}
         <p>{t('appCard.backupScope')}</p>
         <p>{t('appCard.backupWarning')}</p>
         <button type="button" className="text-link" disabled={measuring} onClick={measure}>

@@ -253,6 +253,11 @@ export const getDeploymentHistory = async id => {
   return response.data.data
 }
 
+export const getBackupStatus = async id => {
+  const response = await api.get(`/apps/${id}/backup-status`)
+  return response.data.data
+}
+
 export const measureBackup = async (id, includeEnv) => {
   const response = await api.get(`/apps/${id}/backup-size`, { params: { includeEnv }, timeout: UPLOAD_TIMEOUT_MS })
   return response.data.data

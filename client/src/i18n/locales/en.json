@@ -316,6 +316,18 @@
     "saveError": "Failed to add domain",
     "deleteError": "Failed to remove domain"
   },
+  "scheduled": {
+    "title": "Scheduled backups",
+    "every": "Every {{hours}} hours, keep {{keep}} archives",
+    "last": "Last success · {{when}} · {{size}} bytes",
+    "waiting": "No runs recorded yet",
+    "success": "Backup completed",
+    "capacity": "Backup exceeds restore limits. Previous archives retained. Check compressed and extracted size limits.",
+    "deferred": "Deployment detected. Backup deferred until the next check.",
+    "rotation": "Backup saved. Some older archives could not be removed.",
+    "failed": "Backup failed. Check disk space, permissions and service logs.",
+    "unavailable": "Unable to load the backup status"
+  },
   "automation": {
     "platform": "Unattended upgrades",
     "polling": "Repository polling",

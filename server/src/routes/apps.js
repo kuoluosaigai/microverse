@@ -144,6 +144,19 @@ router.get('/apps/:id/history', async (req, res, next) => {
   }
 });
 
+router.get('/apps/:id/backup-status', async (req, res, next) => {
+  try {
+    if (!await queries.getAppById(req.params.id)) return res.sendStatus(404);
+    const { backupDir, backupHours, backupKeep } = require('../config').deployment;
+    res.json({ success: true, data: {
+      enabled: !!backupDir, intervalHours: backupHours, keep: backupKeep,
+      ...await queries.getBackupStatus(req.params.id)
+    } });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get('/apps/:id/backup-size', async (req, res, next) => {
   try {
     const app = await AppManager.getAppById(req.params.id);

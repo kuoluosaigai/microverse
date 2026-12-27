@@ -256,3 +256,76 @@ test('rollback cannot report recovery after a failed PM2 reload even when the ol
   assert.equal(result.status, 'failed');
   assert.match(result.error, /进程重载失败/);
 });
+
+function unattended(root, calls) {
+  const options = deps(root, calls);
+  const run = options.runCommand;
+  options.automatic = true;
+  options.dbPath = path.join(root, 'data', 'platform.sqlite');
+  options.runCommand = (file, args) => args[0] === 'branch' ? { stdout: 'main' } : run(file, args);
+  return options;
+}
+
+test('an approved SHA overtaken by a second push defers without pausing the next CI check', async () => {
+  const { repoRoot, paths } = fixture();
+  const calls = [];
+  const options = unattended(repoRoot, calls);
+  const state = await runUpdate({ ...options, toSha: 'd'.repeat(40) });
+  assert.equal(state.status, 'deferred');
+  assert.equal(state.step, 'fetch');
+  assert.equal(UpdateManager.automationPaused(state), false);
+  assert.ok(!calls.some(c => c.includes('git merge --ff-only') || c.includes('npm install')));
+  assert.equal(fs.existsSync(paths.lockPath), false);
+});
+
+test('missing or failed snapshots block unattended upgrades before any working tree change', async () => {
+  for (const missing of [true, false]) {
+    const { repoRoot, paths } = fixture();
+    const calls = [];
+    const options = unattended(repoRoot, calls);
+    if (!missing) fs.writeFileSync(options.dbPath, 'fixture');
+    options.backupDb = async () => { throw new Error('storage full'); };
+    const state = await runUpdate(options);
+    assert.equal(state.status, 'failed');
+    assert.equal(state.step, 'backup');
+    assert.match(state.error, missing ? /不存在/ : /storage full/);
+    assert.ok(UpdateManager.automationPaused(state));
+    assert.ok(!calls.some(c => c.includes('git merge --ff-only') || c.includes('npm install')));
+    assert.equal(fs.existsSync(paths.lockPath), false);
+  }
+});
+
+test('a failed check probes the exact new revision and then the original revision', async () => {
+  const { repoRoot } = fixture();
+  const revisions = [];
+  const result = await runUpdate({ ...deps(repoRoot, []), healthCheck: async sha => {
+    revisions.push(sha);
+    return sha === FROM;
+  } });
+  assert.deepEqual(revisions, [TO, FROM]);
+  assert.equal(result.status, 'rolled_back');
+});
+
+test('unattended update atomically publishes a private and readable SQLite backup', async () => {
+  const { repoRoot, paths } = fixture();
+  const options = unattended(repoRoot, []);
+  delete options.backupDb;
+  const sqlite = require('sqlite3');
+  const db = new sqlite.Database(options.dbPath);
+  const query = (sql, params = []) => new Promise((resolve, reject) => {
+    db.get(sql, params, (err, result) => err ? reject(err) : resolve(result));
+  });
+  try {
+    await query('CREATE TABLE example AS SELECT 42 AS value');
+    const state = await runUpdate(options);
+    assert.equal(state.status, 'success', state.error);
+    const files = fs.readdirSync(paths.backupsDir);
+    assert.equal(files.length, 1);
+    const snapshot = path.join(paths.backupsDir, files[0]);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(snapshot).mode & 0o077, 0);
+    await query('ATTACH DATABASE ? AS saved', [snapshot]);
+    assert.equal((await query('SELECT value FROM saved.example')).value, 42);
+  } finally {
+    await new Promise(resolve => db.close(resolve));
+  }
+});

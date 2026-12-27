@@ -78,10 +78,8 @@ function defaultRunPm2(args, options = {}) {
  * coupling). Skipped by the caller when the DB file does not exist.
  */
 function defaultBackupDb(dbPath, destPath) {
-  if (!fs.existsSync(dbPath)) return Promise.resolve();
-  fs.mkdirSync(path.dirname(destPath), { recursive: true });
   return new Promise((resolve, reject) => {
-    const db = new sqlite3.Database(dbPath, (openErr) => {
+    const db = new sqlite3.Database(dbPath, sqlite3.OPEN_READONLY, (openErr) => {
       if (openErr) {
         reject(openErr);
         return;
@@ -101,12 +99,13 @@ function defaultBackupDb(dbPath, destPath) {
  * GET the platform health endpoint and resolve the HTTP status code.
  * Any network error rejects so `pollHealth` treats it as transient.
  */
-function httpGetStatus(port) {
+function httpGetStatus(port, revision) {
   return new Promise((resolve, reject) => {
     const req = http.get({
       host: '127.0.0.1',
       port,
-      path: '/api/health',
+      path: '/api/ready',
+      headers: { 'X-Microverse-Revision': revision },
       timeout: HEALTH_REQUEST_TIMEOUT_MS
     }, (res) => {
       res.resume();
@@ -118,13 +117,14 @@ function httpGetStatus(port) {
 }
 
 /**
- * Poll `request(port)` until it yields HTTP 200 or the deadline passes. Only
- * 200 counts as healthy: a redirect (3xx) or any other status means the app is
+ * Wait for the exact expected HTTP status before the deadline.
+ * Only that status counts as healthy: a redirect (3xx) or any other status means the app is
  * not serving the expected response yet. Transient errors (connection refused
  * while PM2 restarts) are retried. Resolves a boolean; never throws.
  */
 async function pollHealth({
   request,
+  expectedStatus = 200,
   now = Date.now,
   sleep = defaultSleep,
   port,
@@ -135,7 +135,7 @@ async function pollHealth({
   for (;;) {
     try {
       const status = await request(port);
-      if (status === 200) return true;
+      if (status === expectedStatus) return true;
     } catch (_err) {
       // Transient: the server is still coming back up.
     }
@@ -184,8 +184,9 @@ class SelfUpdater {
     this.restoreDist = o.restoreDist || this.restoreDist.bind(this);
 
     // Bound health check: succeeds once the reloaded platform reports healthy.
-    this.healthCheck = o.healthCheck || (() => pollHealth({
-      request: httpGetStatus,
+    this.healthCheck = o.healthCheck || (revision => pollHealth({
+      request: port => httpGetStatus(port, revision),
+      expectedStatus: 204,
       port: this.port,
       timeoutMs: this.healthTimeoutMs,
       intervalMs: this.healthIntervalMs,
@@ -328,8 +329,9 @@ class SelfUpdater {
   async step(name, fn) {
     this.save({ step: name });
     this.log(`[${name}] 开始`);
-    await fn();
+    const result = await fn();
     this.log(`[${name}] 完成`);
+    return result;
   }
 
   /** Verify this is a clean, non-shallow checkout sitting on the expected sha. */
@@ -384,24 +386,40 @@ class SelfUpdater {
 
     const tip = (await this.git(['rev-parse', remoteRef])).stdout.trim();
     if (!UpdateManager.isValidSha(tip)) throw new Error('无法解析远端版本');
-    if (this.toSha && this.toSha !== tip) throw new Error('远端提交已变化，等待重新检查');
+    if (this.toSha && this.toSha !== tip) {
+      // Never merge an unverified replacement. A push race is not a broken
+      // release and needs no operator intervention or failure notification.
+      if (this.automatic) return false;
+      throw new Error('远端提交已变化，等待重新检查');
+    }
     this.toSha = tip;
     this.save({ toSha: tip });
   }
 
-  /** Best-effort DB snapshot, then clear any stale staging directories. */
+  // Publish a private, complete snapshot. Automatic releases require a
+  // recoverable database before changing any code or staging directory.
   async backupStep() {
-    if (fs.existsSync(this.dbPath)) {
+    let staging;
+    const exists = fs.existsSync(this.dbPath);
+    try {
+      if (!exists) throw new Error('数据库文件不存在');
       const stamp = this.iso(this.now()).replace(/[:.]/g, '-');
-      const destPath = path.join(this.paths.backupsDir, `${stamp}.sqlite`);
-      try {
-        await this.backupDb(this.dbPath, destPath);
-        this.log(`数据库已备份到 ${destPath}`);
-      } catch (err) {
-        this.log(`数据库备份失败（继续更新）：${errorMessage(err)}`);
-      }
-    } else {
-      this.log('数据库文件不存在，跳过备份');
+      const destPath = path.join(this.paths.backupsDir, stamp + '.sqlite');
+      fs.mkdirSync(this.paths.backupsDir, { recursive: true, mode: 0o700 });
+      staging = fs.mkdtempSync(path.join(this.paths.backupsDir, '.snapshot-'));
+      const snapshot = path.join(staging, 'database.sqlite');
+      await this.backupDb(this.dbPath, snapshot);
+      if (!fs.statSync(snapshot).size) throw new Error('快照为空');
+      fs.chmodSync(snapshot, 0o600);
+      fs.renameSync(snapshot, destPath);
+      this.log('数据库已备份到 ' + destPath);
+    } catch (err) {
+      const warning = '数据库备份失败：' + errorMessage(err);
+      if (this.automatic) throw new Error(warning);
+      if (exists) this.save({ warning });
+      this.log(warning + '，继续手动更新');
+    } finally {
+      if (staging) fs.rmSync(staging, { recursive: true, force: true });
     }
 
     fs.rmSync(this.nextDir, { recursive: true, force: true });
@@ -429,8 +447,10 @@ class SelfUpdater {
       { cwd: this.repoRoot, timeout: NPM_TIMEOUT_MS }
     );
 
-    if (!fs.existsSync(this.nextDir)) {
-      throw new Error('构建产出 client/dist.next 不存在，拒绝切换');
+    const entry = path.join(this.nextDir, 'index.html');
+    const file = fs.statSync(entry, { throwIfNoEntry: false });
+    if (!file?.isFile() || !file.size) {
+      throw new Error('构建产出 client/dist.next/index.html 不存在或为空，拒绝切换');
     }
 
     if (fs.existsSync(this.distDir)) {
@@ -445,7 +465,7 @@ class SelfUpdater {
   }
 
   async healthStep() {
-    const healthy = await this.healthCheck();
+    const healthy = await this.healthCheck(this.toSha);
     if (!healthy) {
       throw new Error('更新后健康检查失败');
     }
@@ -527,7 +547,7 @@ class SelfUpdater {
 
     let healthOk = false;
     try {
-      healthOk = await this.healthCheck();
+      healthOk = await this.healthCheck(this.fromSha);
     } catch (healthErr) {
       this.log(`回滚后健康检查失败：${errorMessage(healthErr)}`);
     }
@@ -619,7 +639,13 @@ class SelfUpdater {
 
       // Nothing has been modified yet: a failure here needs no rollback.
       await this.step('preflight', () => this.preflightStep());
-      await this.step('fetch', () => this.fetchStep());
+      const fetched = await this.step('fetch', () => this.fetchStep());
+      if (fetched === false) {
+        const warning = '远端提交已变化，等待下一次自动检查';
+        this.save({ status: 'deferred', warning, finishedAt: this.iso(this.now()) });
+        this.log(warning);
+        return this.state;
+      }
       await this.step('backup', () => this.backupStep());
 
       try {

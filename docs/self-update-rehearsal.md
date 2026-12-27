@@ -138,8 +138,8 @@ git rev-parse HEAD; sha1sum client/dist/index.html   # 记下"更新前"的代�
 
 ```bash
 git checkout rehearsal/broken-build && git checkout -b rehearsal/broken-health
-# 把 /api/health 改成 503（健康检查只认 200，见 self-updater.js:104 httpGetStatus）
-# 编辑 server/src/routes/system.js 让 health 返回 res.status(503)...
+# 仅在演练副本中修改 server/src/routes/system.js 的 /api/ready，让它返回 503。
+# 新进程仍能通过 /api/health 存活检查，更新器应在就绪检查超时后回退。
 git commit -aqm "rehearsal: break health endpoint" && git push -u origin rehearsal/broken-health
 ```
 

@@ -19,6 +19,21 @@ router.get('/health', (req, res) => {
   });
 });
 
+// Keep /health cheap and backwards compatible. Only a worker that completed
+// boot and can still read the admin table may acknowledge an update.
+router.get('/ready', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const { bootReady, bootRevision } = req.app.locals;
+  const expected = req.get('X-Microverse-Revision');
+  if (!bootReady || (expected && expected !== bootRevision)) return res.status(503).end();
+  try {
+    const { count } = await require('../db').queries.getUserCount();
+    return res.status(count > 0 ? 204 : 503).end();
+  } catch {
+    return res.status(503).end();
+  }
+});
+
 // Public client configuration (upload limits, etc.)
 router.get('/config', (req, res) => {
   res.json({

@@ -11,6 +11,10 @@ const ProxyManager = require('./services/proxy-manager');
 const DeployJobs = require('./services/deploy-jobs');
 
 const app = createApp();
+// Keep the boot revision immutable. Another worker can see a newer on-disk
+// HEAD during an upgrade while it is still serving the previous code.
+const bootVersion = require('./services/update-manager').getCurrentVersion();
+app.locals.bootReady = false;
 
 const server = app.listen(config.server.port, config.server.host, () => {
   console.log('');
@@ -43,6 +47,8 @@ const server = app.listen(config.server.port, config.server.host, () => {
 
   dbReady.then(async () => {
     await AuthManager.ensureAdmin();
+    app.locals.bootRevision = (await bootVersion)?.sha;
+    app.locals.bootReady = true;
     if (instanceId === undefined || instanceId === '0') scheduledBackups.start();
     // A worker that died mid-deploy (crash, platform self-reload) leaves its
     // deploy-job row 'running' forever — converge those orphans to failed.
@@ -76,6 +82,7 @@ const server = app.listen(config.server.port, config.server.host, () => {
 server.requestTimeout = 10 * 60 * 1000;
 
 function shutdown() {
+  app.locals.bootReady = false;
   metricsSampler.stop();
   scheduledBackups.stop();
   updateScheduler.stop();

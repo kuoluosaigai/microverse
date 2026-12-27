@@ -290,7 +290,7 @@ Once enabled, the version badge shows the running commit and offers **Update**
 when the remote tip differs from the running commit. The update helper:
 
 1. snapshots the configured DB (default `data/microverse.sqlite`) into
-   `data/backups/` (best effort)
+   `data/backups/` (required for unattended updates, best effort for manual updates)
 2. does a fast-forward-only pull, then `npm install` (including dev dependencies)
 3. builds the client into a staging directory and swaps it into `client/dist`
    only on success
@@ -302,7 +302,7 @@ Deployed apps keep running throughout. Deployed app files under `apps/` are
 untouched (the helper writes update state and backups under `data/`), but the
 helper only supports **additive** schema changes — a release that rewrites or
 removes columns still needs a manual migration. The main DB is snapshotted
-before the update (best effort) but is **not auto-restored** on rollback, so
+before an unattended update and is **not auto-restored** on rollback, so
 schema changes applied by the new version remain; restore
 `data/backups/<ts>.sqlite` manually if needed.
 
@@ -317,6 +317,10 @@ then set `SELF_UPDATE_ENABLED=true` and reload again. After that, updates can be
 started from the UI.
 
 #### Unattended upgrades and Git polling
+
+An unattended upgrade stops before merging if the platform database is missing or the SQLite snapshot fails. Inspect storage and retry manually. Treat snapshots as sensitive and keep an off-host copy. A newer push during verification defers a release until the next check. After reload or rollback, the helper asks `/api/ready` to verify the running revision and database access.
+
+**More actions → Backup** shows the schedule, the latest outcome and the time and size of the last successful archive. If a deployment overlaps compression, the scheduler discards the partial file and retries on its next pass. A past success does not guarantee an archive still exists. Take separate consistent snapshots of live data written by your application.
 
 Install this release manually once using the commands above. Older helpers can be terminated with their PM2 worker. The new launcher exits before handing off the lock, so the updater survives PM2's default process-tree cleanup. Linux zombies no longer hold the lock.
 
@@ -437,7 +441,8 @@ All endpoints return `{ success, data }` or `{ success: false, error: { message 
 - `DELETE /api/proxy-routes/:id` - Delete a mapping
 
 ### System
-- `GET /api/health` - Health check
+- `GET /api/health` - Process liveness
+- `GET /api/ready` - Returns 204 after administrator initialization and a successful database read, otherwise 503. An optional `X-Microverse-Revision` header requires the worker to have booted from that full Git SHA.
 - `GET /api/config` - Public client configuration (upload limits)
 - `GET /` - Server information
 

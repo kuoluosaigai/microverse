@@ -152,3 +152,19 @@ test('automatic updates show the schedule, workflow and a refreshable delivery d
   await page.getByRole('button', { name: '刷新诊断' }).click()
   await page.getByText(/已收到匹配的推送/).waitFor()
 })
+
+test('backup dialog shows the last success even after a later scheduled failure', async t => {
+  const page = await openDashboard(t, {
+    loggedIn: true, apps: [{ id: 1, name: 'backup-demo', deploy_type: 'npm', status: 'running' }]
+  })
+  await page.route('**/api/apps/1/backup-status', route => route.fulfill({ json: {
+    success: true,
+    data: { enabled: true, outcome: 'capacity', intervalHours: 24, keep: 7,
+      attemptedAt: Date.now(), lastSuccess: Date.now() - 86400000, bytes: 888 }
+  } }))
+  await page.locator('summary').click()
+  await page.getByRole('button', { name: '备份', exact: true }).click()
+  await page.getByText(/备份超过恢复容量/).waitFor()
+  await page.getByText(/上次成功.*888/).waitFor()
+  assert.match(await page.locator('.update-checks').innerText(), /每 24 小时一次，保留 7 份/)
+})

@@ -3,29 +3,57 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 const { deployment } = require('../config');
+const { queries } = require('../db');
 const AppManager = require('./app-manager');
 const BackupManager = require('./backup-manager');
 const { storageDir } = require('./app-storage');
 
 async function snapshot(app, now = Date.now()) {
+  if (!deployment.backupDir) return;
+  let result;
+  try {
+    result = await saveArchive(app, now);
+  } catch (error) {
+    const reason = error.code === 'BACKUP_CAPACITY' ? 'capacity' : 'failed';
+    await queries.recordBackup(app.id, now, reason);
+    throw error;
+  }
+  if (result) await queries.recordBackup(app.id, now, result.outcome, result.bytes);
+}
+
+async function saveArchive(app, now) {
   const { backupDir, backupHours, backupKeep, restoreLimit, extractLimit } = deployment;
-  if (!backupDir || app.deploy?.live || app.git?.last_status === 'updating') return;
   const dir = await storageDir(backupDir, app);
   const names = (await fs.promises.readdir(dir))
     .filter(name => /^microverse-\d{13}\.zip$/.test(name)).sort().reverse();
   if (names.length && now - Number(names[0].slice('microverse-'.length, -4)) < backupHours * 3600000) return;
 
+  // Do not block a release for an archive. A fresh DB check is required
+  // here: the scheduler may have read the application list minutes ago.
+  const before = await queries.getBackupGuard(app.id);
+  if (!before || before.busy) return { outcome: 'deferred' };
   const temp = path.join(dir, randomUUID() + '.part');
   try {
     const { stream, stats } = await BackupManager.createBackup(app, { includeEnv: false });
     const output = fs.createWriteStream(temp, { flags: 'wx', mode: 0o600 });
     await pipeline(stream, output);
     if (output.bytesWritten >= restoreLimit || stats.extracted > extractLimit) {
-      throw new Error('Archive exceeds restore capacity');
+      const error = new Error('Archive exceeds restore capacity');
+      error.code = 'BACKUP_CAPACITY';
+      throw error;
     }
+    const after = await queries.getBackupGuard(app.id);
+    if (!after || after.busy || after.generation !== before.generation) return { outcome: 'deferred' };
     // Rotate only after a complete new archive has been published.
     await fs.promises.rename(temp, path.join(dir, 'microverse-' + now + '.zip'));
-    for (const name of names.slice(backupKeep - 1)) await fs.promises.unlink(path.join(dir, name));
+    const result = { outcome: 'success', bytes: output.bytesWritten };
+    for (const name of names.slice(backupKeep - 1)) {
+      try { await fs.promises.unlink(path.join(dir, name)); }
+      catch (error) {
+        if (error.code !== 'ENOENT') result.outcome = 'rotation';
+      }
+    }
+    return result;
   } finally {
     await fs.promises.rm(temp, { force: true });
   }
