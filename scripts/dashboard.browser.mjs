@@ -29,6 +29,7 @@ async function openDashboard(t, state) {
       '/api/auth/me': { user },
       '/api/auth/login': { user },
       '/api/config': { upload: { maxFileSize: 104857600 } },
+      '/api/system/issues': state.issues,
       '/api/system/version': state.version || { current: { version: '1.0.0' } },
       '/api/system/update/status': { state: { status: 'idle' }, logTail: [] },
       '/api/apps': state.apps || [],
@@ -167,4 +168,36 @@ test('backup dialog shows the last success even after a later scheduled failure'
   await page.getByText(/备份超过恢复容量/).waitFor()
   await page.getByText(/上次成功.*888/).waitFor()
   assert.match(await page.locator('.update-checks').innerText(), /每 24 小时一次，保留 7 份/)
+})
+
+test('issue center opens the affected app even when filters hide it', async t => {
+  const page = await openDashboard(t, { loggedIn: true, apps: [
+    { id: 1, name: 'hidden', status: 'stopped', deploy_type: 'npm' },
+  ], issues: {
+    items: [{ appId: 1, name: 'hidden', action: 'backup', code: 'backup_overdue' },
+      { action: 'update', code: 'ci_unavailable' }],
+    disks: [{ volume: 'database', freeMb: 123, thresholdMb: 512 }],
+    checkedAt: Date.now(), snapshots: { count: 2, keep: 7 },
+  } })
+  await page.locator('input[type=search]').fill('absent')
+  await page.getByRole('button', { name: /待处理事项 · 2/ }).click()
+  await page.getByText(/无法核对工作流/).waitFor()
+  assert.match(await page.locator('.disk-summary').innerText(), /123 MiB/)
+  await page.getByRole('button', { name: /检查备份/ }).click()
+  assert.match(await page.locator('.ant-modal-title').innerText(), /hidden/)
+})
+
+test('stopped Git apps can opt into blue/green with HTTP readiness', async t => {
+  const page = await openDashboard(t, { loggedIn: true, apps: [
+    { id: 1, name: 'chat', status: 'stopped', deploy_type: 'npm', git: { auto_update: 1, last_status: 'idle' } },
+  ] })
+  await page.locator('summary').click()
+  await page.getByRole('button', { name: '健康检查' }).click()
+  await page.getByPlaceholder('/health').fill('/readyz')
+  await page.getByRole('checkbox', { name: '蓝绿部署' }).check()
+  const request = page.waitForRequest('**/api/apps/1/health')
+  await page.locator('.ant-modal-footer .ant-btn-primary').click()
+  assert.deepEqual((await request).postDataJSON(), {
+    path: '/readyz', codes: '200', autoRollback: false, blueGreen: true,
+  })
 })

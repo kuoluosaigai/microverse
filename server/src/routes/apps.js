@@ -126,8 +126,14 @@ router.put('/apps/:id/health', async (req, res, next) => {
     if (rollback !== undefined && typeof rollback !== 'boolean') {
       return res.status(400).json({ success: false, error: { message: 'Invalid autoRollback' } });
     }
-    await queries.setHealth(app.id, health.path, health.codes, rollback);
-    res.json({ success: true, data: health });
+    const enabled = req.body.blueGreen === undefined ? !!app.blue_green : req.body.blueGreen;
+    if (typeof enabled !== 'boolean' || (enabled && (!app.git || !health.path ||
+        health.codes.split(',').some(code => !code.startsWith('2'))))) {
+      return res.status(400).json({ success: false, error: { message: 'Blue/green requires Git and a 2xx HTTP readiness check' } });
+    }
+    const result = await queries.setHealth(app.id, health.path, health.codes, rollback, Number(enabled));
+    if (!result.changes) return res.status(409).json({ success: false, error: { message: 'Stop the app before changing deployment strategy' } });
+    res.json({ success: true, data: { ...health, blueGreen: enabled } });
   } catch (error) {
     if (sendDeployConflict(res, error)) return;
     if (error.message === 'App not found') return res.status(404).json({ success: false, error: { message: error.message } });

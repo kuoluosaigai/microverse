@@ -4,6 +4,7 @@ import { message, Modal } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { startPolling } from '../utils/polling'
 import EditorialShell from '../components/EditorialShell'
+import IssueCenter from '../components/IssueCenter'
 import AppRow from '../components/AppRow'
 import LanguageSwitcher from '../components/LanguageSwitcher'
 import { useAppConfig } from '../context/AppConfigContext'
@@ -194,6 +195,7 @@ function Dashboard() {
         </div>
       )}
       {lastUpdated && <div className="lead">{lead}{suffix}</div>}
+      {lastUpdated && <IssueCenter openDialog={dialog} onDialog={setDialog} />}
       {apps.length > 0 && (
         <div className="list-tools">
           <input type="search" aria-label={t('dashboard.search')} placeholder={t('dashboard.search')}

@@ -82,6 +82,16 @@ paths:
                 properties:
                   success: { type: boolean, example: true }
                   data: { $ref: '#/components/schemas/ConfigData' }
+  /system/issues:
+    get:
+      tags: [System]
+      operationId: getSystemIssues
+      summary: Read outstanding release, backup and storage issues
+      description: Returns items with code, action, optional appId/name or volume, disks with freeMb and thresholdMb, local snapshot count and keep limit, and checkedAt in epoch milliseconds.
+      security: [{ sessionAuth: [] }]
+      responses:
+        '200': { description: Operational summary, content: { application/json: { schema: { type: object } } } }
+        '401': { description: Not authenticated }
   /system/version:
     get:
       tags: [System]
@@ -765,6 +775,7 @@ paths:
                 path: { type: string, example: /readyz, description: Empty disables HTTP checks }
                 codes: { type: string, example: '204', description: Accepted codes separated by commas }
                 autoRollback: { type: boolean, description: Omit to keep the current setting }
+                blueGreen: { type: boolean, description: Change only while stopped. Requires Git and 2xx readiness. Omit to retain the strategy. }
       responses:
         '200': { description: Saved check settings }
         '400': { description: Invalid check settings }
@@ -1073,6 +1084,7 @@ components:
         port: { type: integer, nullable: true, example: 3000 }
         health_path: { type: string, nullable: true, example: /readyz }
         health_codes: { type: string, nullable: true, example: '204' }
+        blue_green: { type: integer, enum: [0, 1], example: 0 }
         auto_rollback: { type: integer, enum: [0, 1], example: 0 }
         status:
           type: string
@@ -1118,6 +1130,7 @@ components:
         port: { type: integer, nullable: true, example: 3000 }
         health_path: { type: string, nullable: true, example: /readyz }
         health_codes: { type: string, nullable: true, example: '204' }
+        blue_green: { type: integer, enum: [0, 1], example: 0 }
         auto_rollback: { type: integer, enum: [0, 1], example: 0 }
         status:
           type: string

@@ -10,3 +10,5 @@ export const startSystemUpdate = async () => {
 }
 
 export const getUpdateStatus = async () => (await api.get('/system/update/status')).data.data
+
+export const getIssues = async signal => (await api.get('/system/issues', { signal })).data.data

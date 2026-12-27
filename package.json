@@ -15,6 +15,8 @@
     "build:client": "npm run build --workspace=client",
     "start:server": "npm run start --workspace=server",
     "bench:metrics": "node scripts/bench-metrics.js",
+    "rehearse:releases": "node scripts/rehearse-releases.js",
+    "recovery": "node scripts/recovery.js",
     "test:browser": "node --test scripts/dashboard.browser.mjs",
     "verify": "npm run lint --workspace=client && npm run build:client && npm test && npm run test:browser",
     "test": "npm test --workspace=server && node --test client/test/polling.test.js"

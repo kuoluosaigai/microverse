@@ -10,6 +10,7 @@ const AuthManager = require('./services/auth-manager');
 const ProxyManager = require('./services/proxy-manager');
 const DeployJobs = require('./services/deploy-jobs');
 
+const operations = require('./services/operations');
 const app = createApp();
 // Keep the boot revision immutable. Another worker can see a newer on-disk
 // HEAD during an upgrade while it is still serving the previous code.
@@ -49,14 +50,17 @@ const server = app.listen(config.server.port, config.server.host, () => {
     await AuthManager.ensureAdmin();
     app.locals.bootRevision = (await bootVersion)?.sha;
     app.locals.bootReady = true;
-    if (instanceId === undefined || instanceId === '0') scheduledBackups.start();
+    if (instanceId === undefined || instanceId === '0') {
+      scheduledBackups.start();
+      operations.start();
+    }
     // A worker that died mid-deploy (crash, platform self-reload) leaves its
     // deploy-job row 'running' forever — converge those orphans to failed.
     // Its own .catch, and awaited after it: boot must never die on
     // convergence failure, and a failure here must not skip the proxy
     // regeneration below. Idempotent, so every cluster worker running this
     // is safe; live sibling-worker jobs are left alone.
-    await DeployJobs.reconcileOnBoot()
+    await DeployJobs.reconcileOnBoot({ onInterrupted: require('./services/blue-green').recoverInterrupted })
       .then(({ converged }) => {
         if (converged > 0) console.log(`✓ Converged ${converged} interrupted deploy job(s)`);
       })
@@ -85,6 +89,7 @@ function shutdown() {
   app.locals.bootReady = false;
   metricsSampler.stop();
   scheduledBackups.stop();
+  operations.stop();
   updateScheduler.stop();
   console.log('\nShutdown signal received: closing HTTP server');
   server.close(() => { console.log('HTTP server closed'); process.exit(0); });

@@ -247,3 +247,19 @@ CREATE TABLE IF NOT EXISTS scheduled_backup_status (
   saved_at INTEGER,
   bytes INTEGER
 );
+
+-- The public port remains on apps. Each isolated checkout owns a different
+-- internal port. Joining on apps.path selects the active backend atomically.
+CREATE TABLE IF NOT EXISTS release_slots (
+  app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+  path TEXT NOT NULL UNIQUE,
+  port INTEGER NOT NULL UNIQUE CHECK(port BETWEEN 1 AND 65535),
+  PRIMARY KEY(app_id, path)
+);
+
+-- Durable ownership outlives port leases, including when the strategy is
+-- later disabled. Never adopt or delete a pre-existing hidden directory.
+CREATE TABLE IF NOT EXISTS release_directories (
+  app_id INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+  path TEXT NOT NULL UNIQUE
+);

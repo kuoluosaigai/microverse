@@ -386,7 +386,10 @@ test('launcher exits before the final PID takes ownership and is outside the wor
       const lock = JSON.parse(fs.readFileSync('data/update.lock'));
       if (lock.pid !== process.pid) return;
       clearInterval(timer);
-      fs.writeFileSync('report.json', JSON.stringify([process.pid, process.ppid, process.argv.slice(2)]));
+      // The parent polls for existence. Publish the completed JSON atomically
+      // so a busy machine cannot expose the empty file between open and write.
+      fs.writeFileSync('report.tmp', JSON.stringify([process.pid, process.ppid, process.argv.slice(2)]));
+      fs.renameSync('report.tmp', 'report.json');
     }, 25);
   `);
   const started = await UpdateManager.startUpdate({ fromSha: SHA, toSha: NEW_SHA, paths, automatic: true });

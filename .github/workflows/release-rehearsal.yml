@@ -1,0 +1,28 @@
+name: Release rehearsal
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 20 * * 0'
+permissions:
+  contents: read
+concurrency:
+  group: microverse-release-rehearsal
+  cancel-in-progress: false
+jobs:
+  blue-green:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Fetch the chat application into the disposable runner
+        run: git clone --branch main --single-branch https://github.com/foXerw/kuoluosaigai.git "$RUNNER_TEMP/chat"
+      - name: Test cutover, rejected release, rollback and WebSockets
+        run: npm run rehearse:releases -- "$RUNNER_TEMP/chat"

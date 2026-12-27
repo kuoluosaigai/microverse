@@ -195,7 +195,10 @@ class DeployManager {
       // config valid) before launch, so failures surface as a clean job failure
       // at the nginx step instead of launching a broken process — pre-async
       // start, the same throw answered as a request 400.
-      if (app.deploy_type === 'npm') {
+      if (app.blue_green) {
+        if (!source) throw new Error('Blue/green requires a Git binding');
+        await require('./blue-green').start(app, { onStep, logFile });
+      } else if (app.deploy_type === 'npm') {
         // install/build run only when their fingerprint changed (or the step never
         // completed), so a plain stop→start doesn't reinstall + rebuild.
         // ensureBuilt reports 'install'/'build' itself, only when each runs.
@@ -302,12 +305,12 @@ class DeployManager {
   static async stopApp(appId) {
     const app = await this.reconcileStatus(appId);
 
-    if (app.status !== 'running') {
-      return app; // already stopped in reality — nothing to do
+    if (app.blue_green) {
+      await require('./blue-green').stop(app);
+    } else {
+      if (app.status !== 'running') return app;
+      await ProcessManager.stopProcess(app.name);
     }
-
-    // Stop the process
-    await ProcessManager.stopProcess(app.name);
 
     // Update status in database
     await queries.updateAppStatus('stopped', appId);
@@ -331,7 +334,8 @@ class DeployManager {
     }
 
     // Restart the process
-    await ProcessManager.restartProcess(app.name, app.port, app);
+    const name = app.blue_green ? require('./blue-green').workerName(app) : app.name;
+    await ProcessManager.restartProcess(name, app.port, app);
 
     return AppManager.getAppById(appId);
   }

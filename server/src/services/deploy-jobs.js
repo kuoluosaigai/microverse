@@ -272,7 +272,7 @@ class DeployJobs {
    *   pid probe).
    * @returns {Promise<{ converged: number }>} rows actually terminated
    */
-  static async reconcileOnBoot({ now = Date.now(), isPidAlive } = {}) {
+  static async reconcileOnBoot({ now = Date.now(), isPidAlive, onInterrupted } = {}) {
     // isLive() consults `this.isPidAlive`; when a probe is injected, hand it
     // a `this` that only provides the injected one — reusing the full
     // status/started_at/staleness reasoning instead of re-deriving it.
@@ -288,7 +288,13 @@ class DeployJobs {
       });
       // Count only rows we really flipped: one lost to a mid-loop app delete
       // or a fresh claim is not a convergence.
-      if (result && result.changes > 0) converged += 1;
+      if (result && result.changes > 0) {
+        converged += 1;
+        if (onInterrupted && !liveOwner.isPidAlive(row.pid)) {
+          try { await onInterrupted(row); }
+          catch (error) { console.warn('[release] Interrupted job cleanup failed', row.app_id, error.message); }
+        }
+      }
     }
     return { converged };
   }

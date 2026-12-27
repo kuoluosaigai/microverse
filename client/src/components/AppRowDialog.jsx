@@ -20,6 +20,7 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
   const [includeEnv, setIncludeEnv] = useState(true)
   const [path, setPath] = useState(app.health_path || '')
   const [codes, setCodes] = useState(app.health_codes || '200')
+  const [blueGreen, setBlueGreen] = useState(!!app.blue_green)
   const [autoRollback, setAutoRollback] = useState(!!app.auto_rollback)
   const [saving, setSaving] = useState(false)
   useEffect(() => {
@@ -82,7 +83,7 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
     const save = async () => {
       setSaving(true)
       try {
-        await setAppHealth(app.id, path.trim(), codes.trim(), autoRollback)
+        await setAppHealth(app.id, path.trim(), codes.trim(), autoRollback, app.git ? blueGreen : undefined)
         close()
         onRefresh()
       } catch (err) {
@@ -95,7 +96,13 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
       <Modal title={t('appCard.health')} open={open} afterClose={afterClose}
         onOk={save} confirmLoading={saving} onCancel={close}>
         <p>{t('appCard.healthHelp')}</p>
-        {app.git && <Checkbox checked={autoRollback} onChange={e => setAutoRollback(e.target.checked)}>
+        {app.git && <div className="update-checks">
+          <Checkbox checked={blueGreen} disabled={app.status !== 'stopped'} onChange={e => setBlueGreen(e.target.checked)}>
+            {t('appCard.blueGreen')}
+          </Checkbox>
+          <div>{t('appCard.blueHelp')}</div>
+        </div>}
+        {app.git && !blueGreen && <Checkbox checked={autoRollback} onChange={e => setAutoRollback(e.target.checked)}>
           {t('appCard.autoRollback')}
         </Checkbox>}
         <label>{t('appCard.healthPath')}

@@ -44,6 +44,14 @@ function validateConfig(config) {
     const n = config.deployment[key];
     if (n !== undefined && (!Number.isSafeInteger(n) || n < 1)) throw new Error(key + ' must be a positive integer');
   }
+  const { drainMs, snapshotKeep, diskWarnMb, snapshotMirror } = config.deployment;
+  if (snapshotMirror && !path.isAbsolute(snapshotMirror)) throw new Error('SNAPSHOT_MIRROR_DIR must be absolute');
+  for (const [key, value, min, max] of [['BLUE_GREEN_DRAIN_MS', drainMs, 0, 300000],
+    ['SNAPSHOT_KEEP', snapshotKeep, 1, 10000], ['DISK_WARN_MB', diskWarnMb, 1, 100000000]]) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < min || value > max)) {
+      throw new Error(key + ' must be between ' + min + ' and ' + max);
+    }
+  }
   const timeout = config.deployment.readyTimeoutMs;
   if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 0 || timeout > 120000)) {
     throw new Error('APP_READY_TIMEOUT_MS must be an integer between 0 and 120000');

@@ -69,6 +69,16 @@ class MetricsSampler {
           memory: p.memory,
           uptimeMs: p.uptime ? ts - p.uptime : 0,
         }));
+      // App names cannot contain dots. Include both workers during drain so
+      // the graph reflects the actual resource cost of a release.
+      const byName = new Map(samples.map(sample => [sample.name, sample]));
+      for (const sample of samples) {
+        const match = /^([A-Za-z0-9_-]+)\.(blue|green)$/.exec(sample.name);
+        const gateway = match && byName.get(match[1]);
+        if (!gateway) continue;
+        gateway.memory += sample.memory;
+        gateway.cpu += sample.cpu;
+      }
       const names = await queries.insertMetrics(samples);
       const online = all.filter(p => p.status === 'online').map(p => p.name);
       await queries.observeProcesses(ts, online);

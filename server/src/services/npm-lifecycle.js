@@ -177,7 +177,7 @@ class NpmLifecycle {
    *   every logging/progress hook here, a throwing listener is swallowed and
    *   can never fail the build.
    */
-  static async ensureBuilt(appId, appPath, { force = false, logFile = null, onStep = null } = {}) {
+  static async ensureBuilt(appId, appPath, { force = false, logFile = null, onStep = null, isolated = false } = {}) {
     // Same contract as DeployManager.deployApp's report(): names come from
     // utils/deploy-steps (a leaf both modules require DOWN into — see the
     // acyclicity note in deploy-manager), and a throwing listener must not
@@ -204,7 +204,7 @@ class NpmLifecycle {
       // operators would quickly learn to distrust.
       report(DEPLOY_STEP.INSTALL);
       await this.install(appPath, { logFile });
-      await queries.setUpDeployState(appId, { installFp: this.installFingerprint(appPath) });
+      if (!isolated) await queries.setUpDeployState(appId, { installFp: this.installFingerprint(appPath) });
       perfLine(scope, 'npm install', Date.now() - installStartedAt);
     } else {
       perfLine(scope, 'npm install', Date.now() - installStartedAt, 'skipped (fingerprint unchanged)');
@@ -227,7 +227,7 @@ class NpmLifecycle {
       }
       if (hasBuildScript) report(DEPLOY_STEP.BUILD);
       await this.build(appPath, { logFile }); // no-op when there is no build script
-      await queries.setUpDeployState(appId, { buildFp: this.buildFingerprint(appPath) });
+      if (!isolated) await queries.setUpDeployState(appId, { buildFp: this.buildFingerprint(appPath) });
       perfLine(scope, 'npm run build', Date.now() - buildStartedAt);
     } else {
       perfLine(scope, 'npm run build', Date.now() - buildStartedAt, 'skipped (fingerprint unchanged)');

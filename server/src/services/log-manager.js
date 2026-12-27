@@ -30,7 +30,7 @@ class LogManager {
       };
     }
 
-    const appName = app.name;
+    const appName = app.blue_green ? require('./blue-green').workerName(app) : app.name;
     try {
       const { stdout } = await ProcessManager.pm2Exec(['jlist']);
       const processes = JSON.parse(stdout);

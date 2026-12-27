@@ -36,7 +36,7 @@ class NginxLifecycle {
    * @param {number} port platform-assigned port
    * @returns {string} absolute path to the written config
    */
-  static generateConfig(appPath, name, port) {
+  static generateConfig(appPath, name, port, local = false) {
     const confPath = path.join(appPath, `nginx.${name}.conf`);
     // nginx's double-quoted strings process backslash escapes (\n, \t, \u…), and
     // a Windows appPath is full of backslashes — so e.g. ...\apps\node-api would
@@ -55,7 +55,7 @@ http {
   access_log  "${p}/nginx-access.log";
 
   server {
-    listen ${port};
+    listen ${local ? '127.0.0.1:' : ''}${port};
     server_name _;
     root   "${p}";
     index  index.html;

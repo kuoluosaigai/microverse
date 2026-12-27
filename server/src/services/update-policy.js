@@ -51,12 +51,21 @@ async function checkActions(remote, branch, sha, request = fetch) {
 // contain credentials and must never become part of a notification.
 async function notifyFailure({ app, sha, status, step }, request = fetch) {
   console.warn('[update]', app || 'Microverse', status, step || '', sha?.slice(0, 8) || '');
+  await postNotification({ event: 'update_failed', app: app || null, sha, status, step }, request);
+}
+
+async function notifyDisk(event, volume, freeMb, thresholdMb) {
+  console.warn('[storage]', event, volume, freeMb, thresholdMb);
+  await postNotification({ event, volume, freeMb, thresholdMb }, fetch);
+}
+
+async function postNotification(payload, request) {
   if (!automation.notifyUrl) return;
   try {
     const res = await request(automation.notifyUrl, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ event: 'update_failed', app: app || null, sha, status, step })
+      body: JSON.stringify(payload)
     });
     await res.body?.cancel();
     if (!res.ok) throw new Error();
@@ -65,4 +74,4 @@ async function notifyFailure({ app, sha, status, step }, request = fetch) {
   }
 }
 
-module.exports = { inWindow, checkActions, notifyFailure, githubRepo };
+module.exports = { inWindow, checkActions, notifyFailure, notifyDisk, githubRepo };

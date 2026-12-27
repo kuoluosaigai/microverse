@@ -7,6 +7,12 @@ const UpdateManager = require('../services/update-manager');
  */
 const router = express.Router();
 
+router.get('/system/issues', async (req, res, next) => {
+  try {
+    res.json({ success: true, data: await require('../services/operations').report() });
+  } catch (error) { next(error); }
+});
+
 router.get('/system/version', async (req, res, next) => {
   try {
     res.json({ success: true, data: await UpdateManager.getVersionInfo() });

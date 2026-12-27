@@ -530,6 +530,17 @@ class GitLifecycle {
       return { status: 'failed', deployedCommit: null, error: 'Not a Git-sourced app' };
     }
 
+    // A queued request may span a strategy change or a cutover. Check
+    // under the claim before deciding whether an in-place reset is safe.
+    const fresh = await db().queries.getAppById(app.id);
+    if (fresh?.blue_green || app.blue_green) {
+      if (!fresh || !fresh.blue_green) throw new Error('Release strategy changed. Retry the update.');
+      app = fresh;
+      if (app.status === 'running' || await this.isProcessRunning(app)) {
+        return require('./blue-green').deploy(app, source, ctx || {});
+      }
+    }
+
     // PM2 is the source of truth, but a PM2-less machine must not look stopped.
     const wasRunning = await this.isProcessRunning(app);
 

@@ -1,0 +1,215 @@
+#!/usr/bin/env node
+// Real cross-repository release test. All writes go to an isolated clone,
+// fresh databases and a private PM2 daemon. Never deploy to a live server.
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { chromium } = require('playwright');
+const checkout = path.resolve(process.argv[2] || '../kuoluosaigai');
+if (!fs.existsSync(path.join(checkout, '.git'))) throw new Error('Pass the path to a kuoluosaigai Git checkout');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mv-rehearse-'));
+const repo = path.join(root, 'origin');
+Object.assign(process.env, {
+  NODE_ENV: 'test', SESSION_DB_PATH: path.join(root, 'sessions.sqlite'),
+  SESSION_SECRET: require('node:crypto').randomBytes(32).toString('hex'),
+  PM2_HOME: path.join(root, 'pm2'), DB_PATH: path.join(root, 'main.sqlite'),
+  APPS_DIR: path.join(root, 'apps'), PROXY_ENABLED: 'false', APP_PORT_MIN: '42101',
+  APP_PORT_MAX: '42130', APP_READY_TIMEOUT_MS: '12000', BLUE_GREEN_DRAIN_MS: '1500',
+  GIT_REQUIRE_CI: 'false', GIT_POLL_ENABLED: 'true', UPDATE_WINDOW: '', UPDATE_NOTIFY_URL: '',
+  UPDATE_GITHUB_TOKEN: '', SELF_UPDATE_ENABLED: 'false', APP_RUNTIME_ROOT: '', BACKUP_DIR: '',
+  npm_config_fund: 'false', npm_config_audit: 'false', VUE_APP_WS_URL: ''
+});
+fs.mkdirSync(process.env.APPS_DIR);
+const { dbReady, queries, db } = require('../server/src/db');
+const Apps = require('../server/src/services/app-manager');
+const Deploy = require('../server/src/services/deploy-manager');
+const Git = require('../server/src/services/git-lifecycle');
+const PM = require('../server/src/services/process-manager');
+const Jobs = require('../server/src/services/deploy-jobs');
+const scheduler = require('../server/src/services/update-scheduler');
+Jobs.logDir = () => path.join(root, 'logs');
+
+function git(...args) {
+  return execFileSync('git', ['-c', 'user.name=Rehearsal', '-c', 'user.email=test@example.org', ...args],
+    { cwd: repo, encoding: 'utf8' }).trim();
+}
+
+async function chat(url) {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  try {
+    async function join() {
+      const page = await browser.newPage({ reducedMotion: 'reduce' });
+      await page.goto(url + '/#room=nebula');
+      await page.locator('.boot__hint').click();
+      await page.locator('.gate').click();
+      await page.locator('.chat__field:enabled').waitFor({ timeout: 15000 });
+      return page;
+    }
+    const a = await join();
+    const b = await join();
+    await a.locator('.chat__field').fill('rehearsal message');
+    await a.locator('.chat__field').press('Enter');
+    await b.locator('.chat__body').filter({ hasText: 'rehearsal message' }).waitFor();
+    console.log('Two independent browsers exchanged chat messages');
+  } finally { await browser.close(); }
+}
+
+const notifications = [];
+const receiver = require('node:http').createServer(async (req, res) => {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  notifications.push(JSON.parse(body));
+  res.writeHead(204).end();
+});
+
+async function checkStaticRecovery() {
+  const fixture = path.join(root, 'static');
+  fs.mkdirSync(fixture);
+  const commit = (...args) => execFileSync('git', ['-c', 'user.name=Rehearsal', '-c',
+    'user.email=test@example.org', ...args], { cwd: fixture, encoding: 'utf8' }).trim();
+  commit('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(fixture, 'index.html'), '<p>Static rehearsal</p>');
+  fs.writeFileSync(path.join(fixture, 'ready.txt'), 'ready');
+  commit('add', '.');
+  commit('commit', '-qm', 'Working static site');
+  const app = await Apps.createApp('static-check', 'http-server');
+  await queries.upsertAppGitSource({ appId: app.id, url: require('node:url').pathToFileURL(fixture).href,
+    branch: 'main', autoUpdate: true, webhookSecret: 'rehearsal' });
+  await queries.setHealth(app.id, '/ready.txt', '200', true, 1);
+  const started = await Deploy.deployApp(app.id);
+  const url = 'http://127.0.0.1:' + started.port + '/ready.txt';
+  const read = async () => {
+    const response = await fetch(url, { headers: { Connection: 'close' }, signal: AbortSignal.timeout(2000) });
+    await response.body?.cancel();
+    return response.status;
+  };
+  // Exercise both static blue/green and the in-place recovery fallback.
+  fs.writeFileSync(path.join(fixture, 'ready.txt'), 'green');
+  commit('commit', '-qam', 'New static release');
+  const good = commit('rev-parse', 'HEAD');
+  await scheduler.syncApp(app.id);
+  assert.equal((await queries.getAppGitSource(app.id)).deployed_commit, good);
+  assert.equal(await (await fetch(url)).text(), 'green');
+  await Deploy.stopApp(app.id);
+  assert.equal((await queries.setHealth(app.id, '/ready.txt', '200', true, 0)).changes, 1);
+  const next = await Deploy.deployApp(app.id);
+  assert.equal(next.port, started.port);
+  commit('rm', '-q', 'ready.txt');
+  commit('commit', '-qm', 'Missing readiness file');
+  require('../server/src/config').deployment.readyTimeoutMs = 3500;
+  let firstFailure;
+  let restored;
+  let running = true;
+  const loop = (async () => {
+    while (running) {
+      const status = await read().catch(() => 0);
+      if (status !== 200) firstFailure ??= Date.now();
+      else if (firstFailure) restored ??= Date.now();
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  })();
+  try {
+    await scheduler.syncApp(app.id);
+    assert.equal(await read(), 200);
+    restored ??= Date.now();
+  } finally {
+    running = false;
+    await loop;
+  }
+  const result = await queries.getAppGitSource(app.id);
+  assert.match(result.last_error, /Recovered/);
+  assert.equal(result.auto_update, 0);
+  assert.equal(result.deployed_commit, good);
+  assert.ok(firstFailure);
+  console.log('Static recovery from first failure to HTTP 200 (ms)', restored - firstFailure);
+  await Deploy.stopApp(app.id);
+  await PM.deleteProcess(app.name);
+}
+
+async function run() {
+  await new Promise(resolve => receiver.listen(0, '127.0.0.1', resolve));
+  require('../server/src/config').automation.notifyUrl = 'http://127.0.0.1:' + receiver.address().port;
+  await dbReady;
+  execFileSync('git', ['clone', '-q', '--no-local', checkout, repo]);
+  git('checkout', '-q', '-B', 'main');
+  const base = git('rev-parse', 'HEAD');
+  const { id } = await Apps.createApp('cross-chat', 'npm');
+  await queries.upsertAppGitSource({ appId: id, url: require('node:url').pathToFileURL(repo).href,
+    branch: 'main', autoUpdate: true, webhookSecret: 'rehearsal' });
+  await queries.setHealth(id, '/readyz', '204', true, 1);
+  const initial = await Deploy.deployApp(id);
+  const url = 'http://127.0.0.1:' + initial.port;
+  const get = route => fetch(url + route, { headers: { Connection: 'close' }, signal: AbortSignal.timeout(5000) });
+  const probe = async () => {
+    const response = await get('/readyz');
+    await response.body?.cancel();
+    return response.status;
+  };
+  assert.equal(await probe(), 204);
+  assert.equal(initial.git.deployed_commit, base);
+  console.log('Blue ready', base, initial.port);
+  await chat(url);
+  const codes = [];
+  let probing = true;
+  const loop = (async () => {
+    while (probing) {
+      codes.push(await probe().catch(() => 0));
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+  })();
+  try {
+    const entry = path.join(repo, 'index.html');
+    fs.appendFileSync(entry, '\n<!-- release-marker -->\n');
+    git('commit', '-qam', 'Healthy candidate');
+    const stable = git('rev-parse', 'HEAD');
+    await scheduler.syncApp(id);
+    const green = await queries.getAppById(id);
+    const promoted = await queries.getAppGitSource(id);
+    assert.equal(promoted.deployed_commit, stable, promoted.last_error);
+    assert.notEqual(green.path, initial.path);
+    assert.equal(green.port, initial.port);
+    assert.match(await (await get('/')).text(), /release-marker/);
+    console.log('Promoted green', stable);
+    // Break only the temporary clone. This build completes but cannot serve.
+    fs.appendFileSync(path.join(repo, 'scripts/precompress.mjs'),
+      "\nawait (await import('node:fs/promises')).unlink(new URL('../dist/index.html', import.meta.url))\n");
+    git('commit', '-qam', 'Simulate a broken release');
+    const rejectedAt = Date.now();
+    await scheduler.syncApp(id);
+    console.log('Unhealthy candidate build, probe and cleanup (ms)', Date.now() - rejectedAt);
+    const failed = await queries.getAppGitSource(id);
+    assert.equal(failed.deployed_commit, stable);
+    assert.equal(failed.auto_update, 0);
+    assert.match(failed.last_error, /503/);
+    assert.equal((await queries.getAppById(id)).path, green.path);
+    assert.match(await (await get('/')).text(), /release-marker/);
+    console.log('Rejected unhealthy blue, retained green and paused automatic releases');
+    const result = await Git.sync(green, { rollbackCommit: base });
+    assert.equal(result.status, 'success', result.error);
+    assert.equal((await queries.getAppById(id)).path, initial.path);
+    assert.doesNotMatch(await (await get('/')).text(), /release-marker/);
+    assert.equal(await probe(), 204);
+    console.log('Confirmed local rollback');
+  } finally {
+    probing = false;
+    await loop;
+    console.log('Public checks', codes.length, 'failures', codes.filter(code => code !== 204).length);
+  }
+  assert.ok(codes.length && codes.every(code => code === 204));
+  await Deploy.stopApp(id);
+  assert.equal((await queries.releaseSlots(id)).length, 0);
+  await checkStaticRecovery();
+  assert.deepEqual(notifications.map(n => [n.event, n.app, n.status]), [
+    ['update_failed', 'cross-chat', 'failed'], ['update_failed', 'static-check', 'failed']
+  ]);
+  console.log('Verified pause and failure notification for each rejected release');
+  assert.equal((await PM.getAllProcessStatus()).length, 0);
+}
+
+run().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+  receiver.close();
+  try { await PM.pm2Exec(['kill']); }
+  finally { db.close(() => fs.rmSync(root, { recursive: true, force: true })); }
+});

@@ -411,7 +411,18 @@ class SelfUpdater {
       await this.backupDb(this.dbPath, snapshot);
       if (!fs.statSync(snapshot).size) throw new Error('快照为空');
       fs.chmodSync(snapshot, 0o600);
+      const snapshots = require('./snapshots');
+      await snapshots.verifyDatabase(snapshot);
       fs.renameSync(snapshot, destPath);
+      const { snapshotKeep, snapshotMirror } = config.deployment;
+      if (snapshotMirror) await snapshots.mirror(destPath, snapshotMirror);
+      try {
+        await snapshots.prune(this.paths.backupsDir, snapshotKeep, path.basename(destPath));
+      } catch (error) {
+        const warning = '旧快照清理失败：' + errorMessage(error);
+        this.save({ warning });
+        this.log(warning);
+      }
       this.log('数据库已备份到 ' + destPath);
     } catch (err) {
       const warning = '数据库备份失败：' + errorMessage(err);

@@ -78,7 +78,7 @@ Search the dashboard by name or filter for issues. Failed refreshes keep the las
 
 - Node.js >= 18.0.0
 - npm >= 9.0.0
-- [PM2](https://pm2.keymetrics.io/) installed globally (`npm install -g pm2`) and, for `http-server` static deploys, `http-server` globally (`npm install -g http-server`)
+- [PM2](https://pm2.keymetrics.io/) installed globally (`npm install -g pm2`) for shell administration. Static deployments use the bundled `http-server` dependency.
 
 ### Installation
 
@@ -198,12 +198,9 @@ Collected from an openEuler 24.09 / Node 22 / npm 12 deployment:
   but `prebuild-install` downloads it from GitHub — on slow/restricted networks
   that can time out. Retry, use a proxy/mirror for the download, or allow a
   source build (toolchain required).
-- **PM2 / http-server globals under version managers**: PM2 must be on the
-  server process's `PATH` (verify with `pm2 -v`), and `http-server` installs
-  globally for the `http-server` deploy type. nvm/fnm/volta place globals
-  outside `/usr/local` — Microverse resolves the real `npm root -g` prefix when
-  locating these CLIs, but they still must be installed for the same node that
-  runs the platform (`npm root -g` tells you where that is).
+- **PM2 under version managers**. Verify `pm2 -v` and `npm root -g` under
+  the same Node version that runs the platform. Static deployments use the
+  project's local `http-server` dependency.
 
 ### Reverse proxy (subdomain access on port 80)
 
@@ -341,11 +338,47 @@ UPDATE_WINDOW=02:00-05:00
 - Polling covers apps with Auto update enabled. Queued webhooks are rechecked even when general polling is disabled. Disabling an app's switch keeps push notifications without deployment.
 - Platform CI defaults on. App CI follows `GIT_POLL_ENABLED` unless explicitly set. The specified GitHub Actions workflow must have a successful latest push run for the exact repository, branch and commit. Missing runs, failures, rate limits or API outages defer deployment. Explicit administrative pulls and platform updates remain available. Automatic Git fetches during app startup also honor the app CI gate.
 - Both checks share a workflow filename. For private repos or higher API limits, set `UPDATE_GITHUB_TOKEN` with read-only Actions access. Git credentials remain separate. For hosts other than GitHub, review the risk before disabling the relevant check.
-- Platform failure, rollback or interruption pauses automatic upgrades until a manual update or repair succeeds. After an app deployment failure, investigate and re-enable its Git switch. Optional `UPDATE_NOTIFY_URL` receives HTTPS JSON POSTs containing only `event`, `app`, `sha`, `status` and `step`. Notification delivery is best effort.
+- Platform failure, rollback or interruption pauses automatic upgrades until a manual update or repair succeeds. After an app deployment failure, investigate and re-enable its Git switch. Optional `UPDATE_NOTIFY_URL` receives update failure HTTPS JSON POSTs containing `event`, `app`, `sha`, `status` and `step`. Notification delivery is best effort.
 - In **More actions → Git**, copy the public webhook URL and secret to GitHub's webhook settings. Select JSON and push events. Redeliver a push, then refresh diagnostics for the last delivery and verified event. Check the deployment history for completion.
 
 See [the self-update design spec](docs/superpowers/specs/2026-11-04-self-update-design.md)
 for the full preflight checks, lock/state model, and failure modes.
+
+### Blue/green Git releases
+
+This is opt-in for trusted hosted apps. Platform upgrades still use PM2 reloads. Keep mutable data outside both checkouts. Use the existing deployment mode for single-writer applications. Check that migrations, jobs and writes are safe during overlap. In-memory chat sessions are process-local.
+
+1. Back up the app. Stop it, then open **More actions → Health check**. Set a meaningful readiness path and accepted 2xx codes, such as `/readyz` and `204`. Enable blue/green and start the app. Stop before changing strategy and disable it before unbinding Git.
+2. Budget for two checkouts, overlapping builds and processes, one public port and two internal ports. npm apps must honor `PORT` and `HOST=127.0.0.1`. Firewall internal ports. The TCP forwarder presents a loopback peer to the backend. Handle client addresses at a trusted edge.
+3. Pulls prepare the inactive checkout on its own port. HTTP readiness and PM2 must pass before SQLite commits the active directory and revision together. A rejected candidate leaves the old release serving. Failed automatic releases pause app updates. Manual rollback uses the same checks.
+4. The public address stays fixed. New TCP connections switch on commit. Existing connections including WebSockets stay on the previous worker for up to `BLUE_GREEN_DRAIN_MS` (default 15000, range 0–300000) before retirement. Clients must reconnect. Session migration, database rollback and host or gateway failover are outside this mechanism.
+
+### Operations and snapshots
+
+**Needs attention** links failed CI, paused updates, missing processes, failed checks and archive problems to their controls. Backups are overdue after one configured interval plus 30 minutes without success. The authenticated `GET /api/system/issues` exposes the same report.
+
+- Pre-upgrade SQLite snapshots are checked before rotation. `SNAPSHOT_KEEP=7` limits timestamped local snapshots in `data/backups/`. Optionally set `SNAPSHOT_MIRROR_DIR` to a private, existing absolute directory on a mounted off-host volume. A verified copy must succeed before local pruning. Mirror failure blocks unattended upgrades. Manage mount identity, encryption and remote retention separately.
+- Volumes are checked every five minutes. `DISK_WARN_MB=1024` sets the minimum free MiB. When configured, `UPDATE_NOTIFY_URL` receives `disk_low`, `disk_unavailable` and `disk_recovered` transitions with a volume label, free space and threshold. Checks restart with the process. Low space never triggers automatic removal of app data.
+
+### Restore on a fresh host
+
+Stop deployments and writes. Use the same Microverse version. Bundles contain password hashes, app credentials, Git secrets, active app files and managed runtime data. Encrypt them for storage and transport. The checksum inventory detects changes but cannot authenticate the source. Keep platform `.env`, certificates, external stores and archives separately. App dependency trees and generated PM2 configs are excluded. Symlinks and special files are rejected.
+
+```bash
+# Source
+npm run recovery -- export /private/mv-bundle
+# After transferring the bundle
+npm run recovery -- verify /private/mv-bundle
+npm run recovery -- restore /private/mv-bundle /private/mv-restored
+# Metadata only, from an individual SQLite snapshot
+npm run recovery -- restore-db /private/snapshot.sqlite /private/mv-metadata
+```
+
+Use new destination directories. Review and merge the generated `paths.env` into the target configuration. Apps are stopped, ports cleared and automatic updates disabled. Restore app files and runtime data separately for metadata-only restores. Check login, credentials, external paths, routing and each app before moving traffic and enabling updates. Retain the old instance until verified.
+
+### Release rehearsal
+
+Run `npm run rehearse:releases -- ../kuoluosaigai` with a trusted checkout, Git, Chromium (`npx playwright install chromium`) and network access for dependencies. A temporary Git clone, private PM2 daemon and SQLite database exercise two-browser chat, successful cutover, rejection of a 503 candidate, public availability, local rollback, timed static recovery and pause notifications. **Release rehearsal** runs separately from main verification on GitHub Actions each Sunday at 20:17 UTC and supports manual dispatch.
 
 ## Usage
 

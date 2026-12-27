@@ -161,6 +161,7 @@ router.delete('/apps/:id/git', async (req, res, next) => {
     // binding (clone/build), so unbinding mid-job yanks it out from under
     // the run. (Task 7.)
     await DeployJobs.assertIdle(app.id, '解绑 Git 源');
+    if (app.blue_green) return sendError(res, 409, 'Disable blue/green before unbinding Git');
     await queries.deleteAppGitSource(app.id);
     res.json({ success: true });
   } catch (error) {

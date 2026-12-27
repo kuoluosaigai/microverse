@@ -53,7 +53,11 @@ const config = {
 
   // Application deployment configuration
   deployment: {
-    // Port range for deployed apps
+    // Release drain and platform snapshot policies
+    drainMs: intFromEnv('BLUE_GREEN_DRAIN_MS', 15000),
+    snapshotMirror: process.env.SNAPSHOT_MIRROR_DIR || '',
+    snapshotKeep: intFromEnv('SNAPSHOT_KEEP', 7),
+    diskWarnMb: intFromEnv('DISK_WARN_MB', 1024),
     readyTimeoutMs: intFromEnv('APP_READY_TIMEOUT_MS', 15000),
     portRangeMin: intFromEnv('APP_PORT_MIN', 3000),
     portRangeMax: intFromEnv('APP_PORT_MAX', 9000),

@@ -103,6 +103,8 @@ async function initDatabase() {
 // Idempotent: safe on fresh DBs (column already in schema) and existing DBs.
 async function applyMigrations() {
   for (const [table, column, type = 'TEXT'] of [
+    ['apps', 'blue_green', 'INTEGER NOT NULL DEFAULT 0'],
+    ['app_git_source', 'promote_path'],
     ['apps', 'auto_rollback', 'INTEGER NOT NULL DEFAULT 0'],
     ['apps', 'health_path'], ['apps', 'health_codes'], ['app_git_source', 'previous_commit']
   ]) {
@@ -138,6 +140,18 @@ async function applyMigrations() {
         CASE WHEN NEW.last_status = 'success' THEN NEW.deployed_commit ELSE OLD.pending_restart END,
         substr(NEW.last_error, 1, 2000));
     END`);
+  // The served checkout and the confirmed SHA change in one SQLite statement.
+  // No await gap in which a gateway could route to a half-committed release.
+  await dbExec(`CREATE TRIGGER IF NOT EXISTS promote_checkout AFTER UPDATE OF promote_path ON app_git_source
+    WHEN NEW.promote_path IS NOT NULL
+    BEGIN
+      SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM release_slots s JOIN apps a ON a.id=s.app_id WHERE s.app_id=NEW.app_id
+        AND s.path=NEW.promote_path AND a.blue_green=1 AND a.status='running'
+      ) THEN RAISE(ABORT, 'Release slot unavailable') END;
+      UPDATE apps SET path=NEW.promote_path WHERE id=NEW.app_id;
+      DELETE FROM app_deploy_state WHERE app_id=NEW.app_id;
+    END`);
   const conflicts = await dbAll(`SELECT port FROM apps WHERE port IS NOT NULL
     GROUP BY port HAVING count(*) > 1`);
   if (!conflicts.length) {
@@ -168,10 +182,27 @@ const observations = `SELECT p.*, h.checked_at, h.ok, h.detail FROM process_obse
 // Query functions
 const queries = {
   // Apps queries
-  setHealth: (id, path, codes, rollback) => dbRun(
-    'UPDATE apps SET health_path = ?, health_codes = ?, auto_rollback = COALESCE(?, auto_rollback) WHERE id = ?',
-    [path, codes, rollback == null ? null : Number(rollback), id]
+  setHealth: (id, path, codes, rollback, blueGreen) => dbRun(
+    `UPDATE apps SET health_path=?, health_codes=?, auto_rollback=COALESCE(?,auto_rollback),
+       blue_green=COALESCE(?,blue_green) WHERE id=? AND (? IS NULL OR blue_green=? OR
+         (status='stopped' AND NOT EXISTS (SELECT 1 FROM release_slots WHERE app_id=apps.id)
+          AND NOT EXISTS (SELECT 1 FROM app_deploy_job WHERE app_id=apps.id AND status='running')
+          AND NOT EXISTS (SELECT 1 FROM app_git_source WHERE app_id=apps.id AND last_status='updating')))`,
+    [path, codes, rollback == null ? null : Number(rollback), blueGreen, id, blueGreen, blueGreen]
   ),
+  // Reclaim an interrupted blue/green sync only while the same dead job
+  // is still terminal. A new start/pull takes precedence over cleanup.
+  claimInterruptedRelease: (id, pid) => dbRun(
+    `UPDATE app_git_source SET last_status='updating', sync_started_at=CURRENT_TIMESTAMP
+       WHERE app_id=? AND EXISTS (SELECT 1 FROM apps a JOIN app_deploy_job j ON j.app_id=a.id
+         WHERE a.id=app_git_source.app_id AND a.blue_green=1 AND j.status='failed' AND j.pid=?)`, [id, pid]),
+  greenDirectory: id => dbGet('SELECT path FROM release_directories WHERE app_id=?', [id]),
+  registerGreen: (id, dir) => dbRun('INSERT INTO release_directories(app_id,path) VALUES (?,?)', [id, dir]),
+  releaseSlots: id => dbAll('SELECT * FROM release_slots WHERE app_id=?', [id]),
+  reserveSlot: (id, dir, port) => dbRun(
+    `INSERT OR IGNORE INTO release_slots(app_id,path,port)
+     SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM apps WHERE port=?)`, [id, dir, port, port]),
+  freeSlots: id => dbRun('DELETE FROM release_slots WHERE app_id=?', [id]),
 
   // A failed jlist (-1) is not evidence of disappearance. Require two
   // consecutive successful observations before declaring a process missing.
@@ -205,11 +236,12 @@ const queries = {
   // legacy databases which still have conflicting assignments.
   reservePort: async (appId, port) => {
     const result = await dbRun(`UPDATE apps SET port = ? WHERE id = ? AND port IS NULL
-      AND NOT EXISTS (SELECT 1 FROM apps WHERE port = ?)`, [port, appId, port]);
+      AND NOT EXISTS (SELECT 1 FROM apps WHERE port = ?)
+      AND NOT EXISTS (SELECT 1 FROM release_slots WHERE port = ?)`, [port, appId, port, port]);
     return result.changes === 1;
   },
 
-  getAllClaimedPorts: () => dbAll('SELECT port FROM apps WHERE port IS NOT NULL'),
+  getAllClaimedPorts: () => dbAll('SELECT port FROM apps WHERE port IS NOT NULL UNION SELECT port FROM release_slots'),
 
   getAppById: (id) => dbGet('SELECT * FROM apps WHERE id = ?', [id]),
 
@@ -497,9 +529,9 @@ const queries = {
 
   // Record the outcome of a claimed sync and release the claim. Omitted commit
   // values keep their stored value; synced_at only advances on success.
-  finishGitSync: (appId, { status, error, deployedCommit, remoteCommit, pauseUpdates = false, recovered = false } = {}) => dbRun(
+  finishGitSync: (appId, { status, error, deployedCommit, remoteCommit, pauseUpdates = false, recovered = false, promotePath = null } = {}) => dbRun(
     `UPDATE app_git_source SET
-       last_status = ?,
+       last_status = ?, promote_path = ?,
        pending_restart = CASE WHEN ? THEN NULL ELSE pending_restart END,
        last_error = ?,
        previous_commit = CASE WHEN ? IS NOT NULL AND ? != deployed_commit THEN deployed_commit ELSE previous_commit END,
@@ -510,7 +542,7 @@ const queries = {
        sync_started_at = NULL,
        updated_at = CURRENT_TIMESTAMP
      WHERE app_id = ?`,
-    [status, status === 'success' || recovered ? 1 : 0, error ?? null, deployedCommit ?? null, deployedCommit ?? null, pauseUpdates ? 1 : 0,
+    [status, promotePath, status === 'success' || recovered ? 1 : 0, error ?? null, deployedCommit ?? null, deployedCommit ?? null, pauseUpdates ? 1 : 0,
       deployedCommit ?? null, remoteCommit ?? null, deployedCommit ?? null, appId]
   ),
 

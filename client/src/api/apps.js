@@ -37,8 +37,8 @@ api.interceptors.response.use(
   }
 )
 
-export const setAppHealth = async (id, path, codes, autoRollback) => {
-  await api.put(`/apps/${id}/health`, { path, codes, autoRollback })
+export const setAppHealth = async (id, path, codes, autoRollback, blueGreen) => {
+  await api.put(`/apps/${id}/health`, { path, codes, autoRollback, blueGreen })
 }
 
 /**

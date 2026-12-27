@@ -244,6 +244,17 @@ class ProcessManager {
     if (!status.exists || status.status !== 'online') throw new Error('PM2 did not report online');
   }
 
+  static async startEcosystem(app, entry) {
+    // Keep candidate credentials and gateway settings out of served trees.
+    const tmp = app.blue_green && fs.mkdtempSync(path.join(os.tmpdir(), 'mv-pm2-'));
+    try {
+      const file = this.writeEcosystemConfig(tmp || app.path, entry.name, entry);
+      await this.pm2Exec(['start', file]);
+    } finally {
+      if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
   static async launchProcess(app, options = {}) {
     const { name, path: appPath, deploy_type, port } = app;
 
@@ -270,8 +281,7 @@ class ProcessManager {
             appsEntry.env = options.env;
           }
 
-          const configPath = this.writeEcosystemConfig(appPath, name, appsEntry);
-          await this.pm2Exec(['start', configPath]);
+          await this.startEcosystem(app, appsEntry);
 
           return { success: true, message: `Process ${name} started` };
         } catch (error) {
@@ -292,7 +302,7 @@ class ProcessManager {
           const appsEntry = {
             name: name,
             script: httpServerPath,
-            args: `. -p ${port}`,
+            args: `. -p ${port}${app.blue_green ? ' -a 127.0.0.1' : ''}`,
             cwd: appPath,
             interpreter: 'node', // Use node interpreter
             exec_mode: 'fork',
@@ -301,8 +311,7 @@ class ProcessManager {
             min_uptime: 1000
           };
 
-          const configPath = this.writeEcosystemConfig(appPath, name, appsEntry);
-          await this.pm2Exec(['start', configPath]);
+          await this.startEcosystem(app, appsEntry);
 
           return { success: true, message: `Process ${name} started` };
         } catch (error) {
@@ -331,8 +340,7 @@ class ProcessManager {
           max_restarts: 10,
           min_uptime: 1000
         };
-        const configPath = this.writeEcosystemConfig(appPath, name, appsEntry);
-        await this.pm2Exec(['start', configPath]);
+        await this.startEcosystem(app, appsEntry);
         return { success: true, message: `Process ${name} started` };
       }
 

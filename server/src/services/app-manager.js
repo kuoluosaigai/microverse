@@ -227,6 +227,8 @@ class AppManager {
       throw new Error('Cannot delete running app. Stop it first.');
     }
 
+    if (app.blue_green) await require('./blue-green').stop(app);
+
     // Remove any leftover PM2 entry. `stop` leaves the process in the PM2
     // list, so without this we'd orphan it. Non-fatal: DB deletion proceeds
     // even if PM2 has nothing to remove.
@@ -247,7 +249,15 @@ class AppManager {
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
         throw new Error('Refusing to delete a directory outside APPS_DIR');
       }
-      fs.rmSync(target, { recursive: true, force: true });
+      const registered = await queries.greenDirectory(app.id);
+      if (registered) {
+        const dirs = require('./blue-green').directories(app);
+        if (dirs.green !== registered.path) throw new Error('Release directory moved');
+        fs.rmSync(dirs.green, { recursive: true, force: true });
+        fs.rmSync(dirs.blue, { recursive: true, force: true });
+      } else {
+        fs.rmSync(target, { recursive: true, force: true });
+      }
     }
 
     // Delete from database (metrics rows cascade via FK; the explicit delete
@@ -308,7 +318,10 @@ class AppManager {
    * Check if app has required files for deployment
    */
   static async validateAppDeployment(id) {
-    const app = await this.getAppById(id);
+    return this.validateCheckout(await this.getAppById(id));
+  }
+
+  static validateCheckout(app) {
 
     if (!fs.existsSync(app.path)) {
       return { valid: false, message: 'App directory does not exist' };
