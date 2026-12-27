@@ -35,6 +35,12 @@
     "logout": "登出"
   },
   "dashboard": {
+    "loadFailed": "无法加载应用列表。",
+    "retry": "重试",
+    "stale": "显示 {{time}} 的数据。",
+    "search": "搜索应用名",
+    "issues": "仅看异常",
+    "noMatch": "没有匹配的应用",
     "title": "应用仪表板",
     "createApp": "新建应用",
     "refreshApps": "刷新",
@@ -93,6 +99,12 @@
     "gitDisabled": "此应用已绑定 Git 仓库，文件由仓库同步。请先解除绑定后再上传文件。"
   },
   "appCard": {
+    "latestDeploy": "最近部署日志",
+    "more": "更多操作",
+    "download": "下载备份",
+    "includeEnv": "包含平台环境变量及 .env 文件",
+    "backupWarning": "备份可能含有密钥。取消勾选可排除平台环境变量和 .env 系列文件，分享前仍需检查其他文件。",
+    "pendingRestart": "新版本待启动或重新同步",
     "type": "类型",
     "port": "端口",
     "created": "创建时间",

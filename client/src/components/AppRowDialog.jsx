@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Modal, Spin, Checkbox, message } from 'antd'
 import { FolderFilled, FileOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import { getAppFiles } from '../api/apps'
+import { getAppFiles, backupAppUrl } from '../api/apps'
 import EnvModal from './EnvModal'
 import GitModal from './GitModal'
 import DeployLogDrawer from './DeployLogDrawer'
@@ -14,6 +14,7 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
   const [open, setOpen] = useState(true)
   const [files, setFiles] = useState(null)
   const [deleteFiles, setDeleteFiles] = useState(false)
+  const [includeEnv, setIncludeEnv] = useState(true)
   const close = () => setOpen(false)
 
   useEffect(() => {
@@ -85,6 +86,28 @@ export default function AppRowDialog({ type, app, onDelete, onRefresh, afterClos
             ))}
           </ul>
         )}
+      </Modal>
+    )
+  }
+
+  if (type === 'backup') {
+    return (
+      <Modal title={t('appCard.backup') + ' · ' + app.name} open={open} afterClose={afterClose}
+        onCancel={close} cancelText={t('common.cancel')} okText={t('appCard.download')}
+        onOk={() => {
+          const a = document.createElement('a')
+          a.href = backupAppUrl(app.id, includeEnv)
+          a.download = app.name + '-backup.zip'
+          document.body.appendChild(a)
+          a.click()
+          a.remove()
+          close()
+        }}
+      >
+        <p>{t('appCard.backupWarning')}</p>
+        <Checkbox checked={includeEnv} onChange={e => setIncludeEnv(e.target.checked)}>
+          {t('appCard.includeEnv')}
+        </Checkbox>
       </Modal>
     )
   }

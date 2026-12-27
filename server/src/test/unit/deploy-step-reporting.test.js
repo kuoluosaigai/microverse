@@ -357,3 +357,23 @@ test('a skipped install/build reports no step for it', async () => {
     await queries.deleteApp(app.id);
   }
 });
+
+test('a port taken between the probe and write is skipped and cannot be assigned twice', async () => {
+  const app = await makeApp('port-one', 'http-server');
+  const other = await makeApp('port-two', 'http-server');
+  mockStartEnvironment();
+  const find = ProcessManager.findAvailablePort.bind(ProcessManager);
+  let taken;
+  mock.method(ProcessManager, 'findAvailablePort', async (...args) => {
+    const port = await find(...args);
+    if (!taken) {
+      taken = port;
+      assert.equal(await queries.reservePort(other.id, port), true);
+    }
+    return port;
+  });
+  const started = await DeployManager.deployApp(app.id);
+  assert.notEqual(started.port, taken);
+  await assert.rejects(queries.updateApp({ id: app.id, port: taken }), /UNIQUE/);
+  assert.equal((await queries.getAppById(other.id)).port, taken);
+});

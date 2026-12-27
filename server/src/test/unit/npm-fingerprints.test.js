@@ -108,3 +108,21 @@ test('needsBuild: matches stored fp, rebuilds on change or absence', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('runtime directory exclusion is opt-in and exact', () => {
+  const dir = tmpApp();
+  try {
+    const data = path.join(dir, 'server/data');
+    fs.mkdirSync(data, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+      microverse: { buildExclude: ['server/data'] }
+    }));
+    const fp = NpmLifecycle.buildFingerprint(dir);
+    fs.writeFileSync(path.join(data, 'rooms.log'), 'demo');
+    assert.equal(NpmLifecycle.needsBuild(dir, fp), false);
+    fs.writeFileSync(path.join(dir, 'server/data.js'), 'changed');
+    assert.equal(NpmLifecycle.needsBuild(dir, fp), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

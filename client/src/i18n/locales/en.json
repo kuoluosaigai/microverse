@@ -35,6 +35,12 @@
     "logout": "Sign out"
   },
   "dashboard": {
+    "loadFailed": "Could not load applications.",
+    "retry": "Retry",
+    "stale": "Showing data from {{time}}.",
+    "search": "Search applications",
+    "issues": "Issues only",
+    "noMatch": "No matches",
     "title": "Applications Dashboard",
     "createApp": "New app",
     "refreshApps": "Refresh",
@@ -93,6 +99,12 @@
     "gitDisabled": "This app is bound to a Git repository and its files come from that repository. Unbind the Git source before uploading files."
   },
   "appCard": {
+    "latestDeploy": "Last deployment log",
+    "more": "More actions",
+    "download": "Download backup",
+    "includeEnv": "Include managed environment variables and .env files",
+    "backupWarning": "Backups may contain secrets. Uncheck to omit managed variables and .env files. Review all other files before sharing.",
+    "pendingRestart": "Start or sync to activate the pending revision",
     "type": "Type",
     "port": "Port",
     "created": "Created",

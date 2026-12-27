@@ -11,6 +11,10 @@ function validateConfig(config) {
     || portRangeMin < 1 || portRangeMax > 65535) {
     throw new Error(`Invalid app port range: APP_PORT_MIN/APP_PORT_MAX must be integers within 1..65535 (got ${portRangeMin}..${portRangeMax})`);
   }
+  const timeout = config.deployment.readyTimeoutMs;
+  if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 0 || timeout > 120000)) {
+    throw new Error('APP_READY_TIMEOUT_MS must be an integer between 0 and 120000');
+  }
   if (portRangeMin >= portRangeMax) {
     throw new Error('APP_PORT_MIN must be less than APP_PORT_MAX');
   }

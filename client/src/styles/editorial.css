@@ -271,3 +271,19 @@
   .metric-chart, .sparkline { max-width: 100%; }
   .env-row { flex-wrap: wrap; }
 }
+
+.load-alert, .list-tools, .extra-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px;
+  color: var(--ink-2); font: 12px var(--mono);
+}
+.load-alert { margin: 24px 0; }
+.list-tools { margin: 0 0 18px; }
+.list-tools input[type="search"] {
+  font: inherit; color: var(--ink); padding: 6px 0; background: none;
+  border: 0; border-bottom: 1px solid var(--rule); width: min(100%, 240px);
+}
+.list-tools input[type="checkbox"] { accent-color: var(--accent); }
+.more-actions[open] { flex-basis: 100%; }
+.more-actions summary { width: fit-content; }
+.extra-actions { margin-top: 10px; }
+.load-alert, .app-row .issue { color: var(--accent); overflow-wrap: anywhere; text-transform: none; }

@@ -358,7 +358,7 @@ test('prepareForStart honors a re-bound URL on an existing checkout', async () =
   assert.equal(fs.readFileSync(path.join(dst, 'a.txt'), 'utf8'), 'bravo');
 });
 
-test('a post-prepare start failure still releases the claim with the prepared commit', async () => {
+test('a failed build releases the claim without advertising a never-started commit', async () => {
   const app = await makeApp('git-start-build-fail', { deployType: 'npm' });
   const calls = mockStartEnvironment();
   mock.method(NpmLifecycle, 'ensureBuilt', async () => {
@@ -373,8 +373,7 @@ test('a post-prepare start failure still releases the claim with the prepared co
   assert.equal(source.last_status, 'failed');
   assert.match(source.last_error, /build failed/);
   assert.equal(source.sync_started_at, null);
-  // Spec-mandated: post-git start failures record the prepared commit.
-  assert.equal(source.deployed_commit, 'sha1');
+  assert.equal(source.deployed_commit, null);
 });
 
 // CONTRACT CHANGE (async deploy jobs, Task 6): POST /start used to map a clone

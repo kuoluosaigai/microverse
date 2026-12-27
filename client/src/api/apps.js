@@ -242,7 +242,7 @@ export const appLogsStreamUrl = (id, lines = 100) =>
  * Backup-download URL for an app. Consumed via a programmatic <a download> click
  * (same-origin → session cookie rides automatically; no axios/blob needed).
  */
-export const backupAppUrl = (id) => `/api/apps/${id}/backup`
+export const backupAppUrl = (id, includeEnv = true) => `/api/apps/${id}/backup?includeEnv=${includeEnv}`
 
 /**
  * Restore an app from a backup zip (multipart field 'file'). Returns the new app.

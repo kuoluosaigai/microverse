@@ -62,6 +62,7 @@ function DeployLogDrawer({ appId, appName, open, onClose, afterClose }) {
           {`● ${t('appCard.deploy.live')}${stepLabel ? ` · ${stepLabel}` : ''}`}
         </div>
       )}
+      {job?.status === 'succeeded' && job.message && <p role="status">⚠ {job.message}</p>}
       {job && !job.live && job.status === 'failed' && (
         <div style={{ marginBottom: 12, color: '#cf1322', fontFamily: 'var(--mono)', fontSize: 12 }}>
           {`✖ ${job.message || '—'}`}

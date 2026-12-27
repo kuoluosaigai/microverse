@@ -3,8 +3,9 @@ const assert = require('node:assert/strict');
 const { request, adminAgent, queries } = require('../helpers/setup');
 const ProxyManager = require('../../services/proxy-manager');
 
+let nextPort = 4001;
 async function seed(name) {
-  const a = await queries.createApp({ name, path: `/tmp/${name}`, deploy_type: 'http-server', port: 4001, status: 'running' });
+  const a = await queries.createApp({ name, path: `/tmp/${name}`, deploy_type: 'http-server', port: nextPort++, status: 'running' });
   return a.lastID;
 }
 

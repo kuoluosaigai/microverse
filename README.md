@@ -24,7 +24,15 @@ A web-based platform for deploying and managing micro applications. Create, uplo
 - 🌐 **Bilingual UI**: Chinese / English toggle, persisted per browser
 - 🎨 **Editorial Interface**: warm-paper, serif/mono, single accent — a deliberate, non-template look (see [design spec](docs/superpowers/specs/2026-06-28-editorial-ui-redesign-design.md))
 
-The dashboard, metrics page and deploy log drawer pause periodic requests in hidden tabs and refresh when visible again. Use **View log** during deployment or after a recent failure. The drawer keeps the final output when polling ends.
+Search the dashboard by name or filter for issues. Failed refreshes keep the last known list and its timestamp. The latest deployment log stays accessible. Backup, environment, Git, and delete actions are under **More actions**.
+
+### Deployment and recovery
+
+- PM2 must report the process online. By default, launches and restarts also wait up to 15 seconds for TCP on the assigned loopback port. Set `APP_READY_TIMEOUT_MS` to 0 to disable the TCP probe for non-listening workers. The maximum is 120000 ms. TCP readiness does not verify application responses or external domain reachability. Proxy failures appear as warnings.
+- A failed Git restart retains the new checkout as pending. A clean retry at the same commit repeats activation without rebuilding. Start a stopped process explicitly. SQLite arbitrates competing port assignments. Existing duplicate ports produce an upgrade warning and are left intact for operator review.
+- Backups include managed environment values by default. Uncheck the export option to omit these, `.env` files and generated PM2 configs. Check other files for sensitive information before sharing.
+- In an application's `package.json`, use `"microverse": { "buildExclude": ["server/data"] }` for runtime-only files and directories. Paths are exact, relative to the application root. Backup and Git cleanup rules are unchanged.
+- For local verification use Node 24, `npm ci`, then `npx playwright install chromium` or set `CHROMIUM_PATH`. Run `npm run verify` for lint, build, tests and a browser regression suite with mocked APIs.
 
 ## Screenshots
 

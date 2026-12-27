@@ -102,6 +102,27 @@ async function initDatabase() {
 // to an existing table, so each new column needs an ALTER guarded by presence.
 // Idempotent: safe on fresh DBs (column already in schema) and existing DBs.
 async function applyMigrations() {
+  const gitCols = await dbAll('PRAGMA table_info(app_git_source)');
+  if (!gitCols.some(c => c.name === 'pending_restart')) {
+    try {
+      await dbExec('ALTER TABLE app_git_source ADD COLUMN pending_restart TEXT');
+    } catch (error) {
+      // Another PM2 worker may have completed the same migration.
+      if (!/duplicate column name/i.test(error.message)) throw error;
+    }
+  }
+  // Earlier versions recorded the on-disk SHA even on a failed restart.
+  await dbRun(`UPDATE app_git_source SET pending_restart = deployed_commit, deployed_commit = NULL
+    WHERE pending_restart IS NULL AND last_error LIKE 'Restart failed:%'
+      AND deployed_commit IS NOT NULL`);
+  const conflicts = await dbAll(`SELECT port FROM apps WHERE port IS NOT NULL
+    GROUP BY port HAVING count(*) > 1`);
+  if (!conflicts.length) {
+    await dbExec('CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_port ON apps(port) WHERE port IS NOT NULL');
+  } else {
+    // Never renumber a live app on upgrade. reservePort is atomic even on a legacy DB.
+    console.warn('Duplicate app ports, resolve before enabling the unique index:', conflicts);
+  }
   const cols = await dbAll(`PRAGMA table_info(apps)`);
   if (!cols.some(c => c.name === 'is_default')) {
     await dbExec(`ALTER TABLE apps ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0`);
@@ -122,6 +143,14 @@ const dbReady = initDatabase().catch(err => {
 const queries = {
   // Apps queries
   getAllApps: () => dbAll('SELECT * FROM apps ORDER BY created_at DESC'),
+
+  // SQLite serializes this conditional write across workers, including on
+  // legacy databases which still have conflicting assignments.
+  reservePort: async (appId, port) => {
+    const result = await dbRun(`UPDATE apps SET port = ? WHERE id = ? AND port IS NULL
+      AND NOT EXISTS (SELECT 1 FROM apps WHERE port = ?)`, [port, appId, port]);
+    return result.changes === 1;
+  },
 
   getAllClaimedPorts: () => dbAll('SELECT port FROM apps WHERE port IS NOT NULL'),
 
@@ -345,6 +374,7 @@ const queries = {
   resetGitSourceProgress: (appId) => dbRun(
     `UPDATE app_git_source SET
        deployed_commit = NULL,
+       pending_restart = NULL,
        remote_commit = NULL,
        synced_at = NULL,
        last_status = 'idle',
@@ -372,11 +402,16 @@ const queries = {
     return result.changes > 0;
   },
 
+  setPendingRestart: (appId, commit) => dbRun(
+    'UPDATE app_git_source SET pending_restart = ? WHERE app_id = ?', [commit, appId]
+  ),
+
   // Record the outcome of a claimed sync and release the claim. Omitted commit
   // values keep their stored value; synced_at only advances on success.
   finishGitSync: (appId, { status, error, deployedCommit, remoteCommit } = {}) => dbRun(
     `UPDATE app_git_source SET
        last_status = ?,
+       pending_restart = CASE WHEN ? = 'success' THEN NULL ELSE pending_restart END,
        last_error = ?,
        deployed_commit = COALESCE(?, deployed_commit),
        remote_commit = COALESCE(?, remote_commit),
@@ -384,7 +419,7 @@ const queries = {
        sync_started_at = NULL,
        updated_at = CURRENT_TIMESTAMP
      WHERE app_id = ?`,
-    [status, error ?? null, deployedCommit ?? null, remoteCommit ?? null, deployedCommit ?? null, appId]
+    [status, status, error ?? null, deployedCommit ?? null, remoteCommit ?? null, deployedCommit ?? null, appId]
   ),
 
   // Advertise a new remote commit without clobbering a fresh in-flight sync.

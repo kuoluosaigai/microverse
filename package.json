@@ -15,10 +15,13 @@
     "build:client": "npm run build --workspace=client",
     "start:server": "npm run start --workspace=server",
     "bench:metrics": "node scripts/bench-metrics.js",
+    "test:browser": "node --test scripts/dashboard.browser.mjs",
+    "verify": "npm run lint --workspace=client && npm run build:client && npm test && npm run test:browser",
     "test": "npm test --workspace=server && node --test client/test/polling.test.js"
   },
   "devDependencies": {
-    "concurrently": "^8.2.2"
+    "concurrently": "^8.2.2",
+    "playwright": "^1.66.1"
   },
   "engines": {
     "node": ">=18.0.0",

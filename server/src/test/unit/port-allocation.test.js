@@ -37,3 +37,23 @@ test('findAvailablePort: fully-excluded range -> throws', async () => {
     /No available ports/
   );
 });
+
+test('readiness requires a listening port and online process, with a bounded timeout', async t => {
+  const server = net.createServer(socket => socket.end());
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  let online = true;
+  t.mock.method(ProcessManager, 'getProcessStatus', async () => ({
+    exists: true, status: online ? 'online' : 'errored'
+  }));
+  try {
+    await ProcessManager.waitUntilReady('demo', port, 1000);
+    online = false;
+    await assert.rejects(ProcessManager.waitUntilReady('demo', port, 1000), /PM2/);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+  online = true;
+  await assert.rejects(ProcessManager.waitUntilReady('demo', port, 30), /not ready/);
+  await ProcessManager.waitUntilReady('demo', port, 0);
+});

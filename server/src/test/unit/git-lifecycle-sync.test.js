@@ -179,29 +179,39 @@ test('rollback after a failed build forces install+build despite matching finger
   assert.deepEqual(ensureBuiltCalls[1], { force: true });
 });
 
-test('restart failure keeps the new commit and reports failed', async () => {
-  const { app, src, appPath } = await makeGitApp('sync-restart-fail');
-
-  mock.method(ProcessManager, 'getProcessStatus', async () => onlineStatus());
+test('restart failure keeps a pending checkout and same-SHA retry activates it once', async () => {
+  const { app, src, appPath, prevSha } = await makeGitApp('sync-restart-fail');
+  let builds = 0;
+  let restarts = 0;
+  let online = true;
+  mock.method(ProcessManager, 'getProcessStatus', async () => online ? onlineStatus() : { exists: false });
   mock.method(ProcessManager, 'restartProcess', async () => {
-    throw new Error('restart exploded');
+    if (++restarts === 1) throw new Error('restart exploded');
   });
-  mock.method(NpmLifecycle, 'ensureBuilt', async () => {});
-
+  mock.method(NpmLifecycle, 'ensureBuilt', async () => { builds++; });
   await commitTo(src, 'two', 'two');
   const newSha = await GitLifecycle.currentHead(src);
-
   const result = await GitLifecycle.sync(app);
-
   assert.equal(result.status, 'failed');
   assert.match(result.error, /restart/i);
   assert.equal(await GitLifecycle.currentHead(appPath), newSha);
   assert.equal(fs.readFileSync(path.join(appPath, 'a.txt'), 'utf8'), 'two');
-
   const source = await queries.getAppGitSource(app.id);
   assert.equal(source.last_status, 'failed');
-  assert.equal(source.deployed_commit, newSha);
+  assert.equal(source.deployed_commit, prevSha);
+  assert.equal(source.pending_restart, newSha);
   assert.match(source.last_error, /restart/i);
+  online = false;
+  assert.equal((await GitLifecycle.sync(app)).status, 'failed');
+  assert.equal(restarts, 1);
+  online = true;
+  assert.equal((await GitLifecycle.sync(app)).status, 'success');
+  assert.equal((await GitLifecycle.sync(app)).status, 'up-to-date');
+  assert.equal(restarts, 2);
+  assert.equal(builds, 1);
+  const updated = await queries.getAppGitSource(app.id);
+  assert.equal(updated.pending_restart, null);
+  assert.equal(updated.deployed_commit, newSha);
 });
 
 test('a same-SHA sync is up-to-date and runs no install/build', async () => {

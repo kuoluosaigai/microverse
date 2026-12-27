@@ -741,6 +741,10 @@ paths:
           in: path
           required: true
           schema: { type: integer }
+        - name: includeEnv
+          in: query
+          description: Set false to omit managed environment values and .env files. Other files may contain secrets.
+          schema: { type: boolean, default: true }
       responses:
         '200':
           description: Backup zip (files + microverse-manifest.json)
@@ -1075,6 +1079,7 @@ components:
         url: { type: string, example: "https://github.com/owner/repo" }
         branch: { type: string, example: "main" }
         auto_update: { type: integer, enum: [0, 1], example: 1 }
+        pending_restart: { type: string, description: Optional checkout awaiting activation after a failed restart. }
         deployed_commit: { type: string, nullable: true, example: "3f2a9c1..." }
         remote_commit: { type: string, nullable: true, example: "9b1e0d4..." }
         synced_at: { type: string, nullable: true, example: "2026-07-12 03:26:23" }
@@ -1156,7 +1161,7 @@ components:
         message:
           type: string
           nullable: true
-          description: Failure summary for inline UI display at terminal status (null on success)
+          description: Failure summary or optional proxy warning after a successful process start.
         startedAt: { type: string, nullable: true, example: "2026-11-18 03:25:59" }
         finishedAt: { type: string, nullable: true, example: "2026-11-18 03:26:23" }
         live: { type: boolean, example: true }

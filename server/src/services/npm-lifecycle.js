@@ -72,6 +72,15 @@ class NpmLifecycle {
     const skip = new Set(['node_modules', '.git']);
     const skipName = (name) =>
       skip.has(name) || /^pm2\..*\.config\.cjs$/.test(name) || /^nginx[.]/.test(name);
+    // Opt-in, relative paths only. Runtime files such as chat room registries
+    // may change on every request without changing any build input.
+    let ignored;
+    try {
+      const paths = this.readPackageJson(appPath).microverse?.buildExclude;
+      ignored = new Set(Array.isArray(paths) ? paths : []);
+    } catch {
+      ignored = new Set();
+    }
     const lines = [];
     const walk = (dir, rel) => {
       let entries;
@@ -84,6 +93,7 @@ class NpmLifecycle {
         if (skipName(e.name)) continue;
         const abs = path.join(dir, e.name);
         const relPath = rel ? `${rel}/${e.name}` : e.name;
+        if (ignored.has(relPath)) continue;
         if (e.isDirectory()) {
           lines.push(`d:${relPath}`);
           if (!walk(abs, relPath)) return false;

@@ -114,7 +114,9 @@ router.get('/apps/:id/deploy', async (req, res, next) => {
 router.get('/apps/:id/backup', async (req, res, next) => {
   try {
     const app = await AppManager.getAppById(req.params.id);
-    const { buffer, filename } = await BackupManager.createBackup(app);
+    const { buffer, filename } = await BackupManager.createBackup(app, {
+      includeEnv: req.query.includeEnv !== 'false'
+    });
     res.set({
       'Content-Type': 'application/zip',
       'Content-Disposition': `attachment; filename="${filename}"`

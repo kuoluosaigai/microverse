@@ -312,3 +312,25 @@ test('deployApp rejection never produces an unhandled rejection', async () => {
   }
   assert.deepEqual(seen, []);
 });
+
+test('proxy reload errors survive a successful start as a visible dashboard warning', async () => {
+  const app = await makeApp('async-proxy-warning');
+  stubClaimEnvironment();
+  const previous = config.deployment.proxyEnabled;
+  config.deployment.proxyEnabled = true;
+  try {
+    mock.method(ProcessManager, 'getProcessStatus', async () => ({ exists: false }));
+    mock.method(ProcessManager, 'startProcess', async () => ({ success: true }));
+    mock.method(require('../../services/proxy-manager'), 'regenerate', async () => ({
+      ok: false, reason: 'reload-failed', message: 'reload failed'
+    }));
+    const agent = await adminAgent();
+    await agent.post('/api/apps/' + app.id + '/start').expect(202);
+    const job = await waitForJob(app.id);
+    assert.equal(job.status, 'succeeded');
+    const result = await agent.get('/api/apps/' + app.id).expect(200);
+    assert.equal(result.body.data.deploy.message, 'Proxy: reload failed');
+  } finally {
+    config.deployment.proxyEnabled = previous;
+  }
+});

@@ -230,6 +230,36 @@ class ProcessManager {
    * Start an application process
    */
   static async startProcess(app, options = {}) {
+    const result = await this.launchProcess(app, options);
+    await this.waitUntilReady(app.name, app.port);
+    return result;
+  }
+
+  // Check what the local reverse proxy actually connects to. An assigned
+  // port alone is not a health check and a PM2 process may still be booting.
+  static async waitUntilReady(name, port, timeout = require('../config').deployment.readyTimeoutMs) {
+    if (timeout && port) {
+      const { createConnection } = require('node:net');
+      const deadline = Date.now() + timeout;
+      for (;;) {
+        const ready = await new Promise(resolve => {
+          const socket = createConnection({ host: '127.0.0.1', port });
+          const finish = ok => { socket.destroy(); resolve(ok); };
+          socket.once('connect', () => finish(true));
+          socket.once('error', () => finish(false));
+          socket.setTimeout(Math.max(1, Math.min(500, deadline - Date.now())), () => finish(false));
+        });
+        if (ready) break;
+        const left = deadline - Date.now();
+        if (left <= 0) throw new Error(`Port ${port} not ready after ${timeout}ms. Check the application logs.`);
+        await new Promise(resolve => setTimeout(resolve, Math.min(250, left)));
+      }
+    }
+    const status = await this.getProcessStatus(name);
+    if (!status.exists || status.status !== 'online') throw new Error('PM2 did not report online');
+  }
+
+  static async launchProcess(app, options = {}) {
     const { name, path: appPath, deploy_type, port } = app;
 
     switch (deploy_type) {
@@ -341,9 +371,10 @@ class ProcessManager {
   /**
    * Restart an application process
    */
-  static async restartProcess(appName) {
+  static async restartProcess(appName, port) {
     try {
       await this.pm2Exec(['restart', appName]);
+      await this.waitUntilReady(appName, port);
       return { success: true, message: `Process ${appName} restarted` };
     } catch (error) {
       throw new Error(`Failed to restart process: ${error.message}`);

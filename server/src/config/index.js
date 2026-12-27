@@ -45,6 +45,7 @@ const config = {
   // Application deployment configuration
   deployment: {
     // Port range for deployed apps
+    readyTimeoutMs: intFromEnv('APP_READY_TIMEOUT_MS', 15000),
     portRangeMin: intFromEnv('APP_PORT_MIN', 3000),
     portRangeMax: intFromEnv('APP_PORT_MAX', 9000),
 

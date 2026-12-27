@@ -16,9 +16,7 @@ const { DEPLOY_STEP } = require('../utils/deploy-steps');
 // responses.
 const PROXY_ALREADY_REGENERATED = Symbol('proxyAlreadyRegenerated');
 
-// Serializes the port-allocation critical section across concurrent deployApp
-// calls so two never read the same "claimed" set and pick the same port.
-// Process-local: sufficient for the single-instance, single-admin deployment.
+// Avoid redundant probes in one worker. SQLite arbitrates between workers.
 const exclusive = createExclusive();
 
 /**
@@ -102,6 +100,8 @@ class DeployManager {
     // Reconcile first: a crashed/removed PM2 process must not block a re-start
     // with "already running", and a live one must not be launched twice.
     const app = await this.reconcileStatus(appId);
+    let proxyWarning;
+    let launching = false;
     const perf = createLapTimer(app.name, deployStartedAt);
     perf.lap('reconcile(pm2 jlist)');
 
@@ -174,14 +174,17 @@ class DeployManager {
         // install / build / startProcess stay outside the lock — they don't
         // contend on port selection and can be slow.
         app.port = await exclusive(async () => {
-          const claimed = (await queries.getAllClaimedPorts()).map(r => r.port);
-          const port = await ProcessManager.findAvailablePort(
-            config.deployment.portRangeMin,
-            config.deployment.portRangeMax,
-            { exclude: claimed }
-          );
-          await AppManager.updateApp(appId, { port });
-          return port;
+          const exclude = new Set((await queries.getAllClaimedPorts()).map(r => r.port));
+          for (;;) {
+            const port = await ProcessManager.findAvailablePort(
+              config.deployment.portRangeMin, config.deployment.portRangeMax, { exclude }
+            );
+            if (await queries.reservePort(appId, port)) return port;
+            const latest = await queries.getAppById(appId);
+            if (!latest) throw new Error('App not found');
+            if (latest.port) return latest.port;
+            exclude.add(port);
+          }
         });
         perf.lap('port-assign');
       }
@@ -198,6 +201,7 @@ class DeployManager {
         await NpmLifecycle.ensureBuilt(appId, app.path, { logFile, onStep });
         const env = await NpmLifecycle.resolveEnv(appId, app.port);
         report(DEPLOY_STEP.LAUNCH);
+        launching = true;
         await ProcessManager.startProcess(app, { env });
       } else if (app.deploy_type === 'nginx') {
         // Reported before the per-app nginx work so a hanging nginx -t
@@ -210,9 +214,11 @@ class DeployManager {
           throw new Error(result.message);
         }
         report(DEPLOY_STEP.LAUNCH);
+        launching = true;
         await ProcessManager.startProcess(app, { nginxConf: confPath });
       } else {
         report(DEPLOY_STEP.LAUNCH);
+        launching = true;
         await ProcessManager.startProcess(app);
       }
       perf.lap('launch(pm2 start)');
@@ -221,30 +227,25 @@ class DeployManager {
       await queries.updateAppStatus('running', appId);
       perf.lap('db status=running');
 
-      // Best-effort: refresh the edge-proxy routes so this app's subdomain is
-      // reachable. Never let a proxy problem block the deploy. The proxy step
-      // is reported BEFORE the call like every other step, so a hanging
-      // `nginx -s reload` is visible as 'proxy' — gated on
-      // config.deployment.proxyEnabled, the same condition regenerate()
-      // short-circuits on: with PROXY_ENABLED off it is a 0ms no-op and
-      // reporting it would be the no-work-no-step lie Ruling 1 bans for
-      // gated npm steps. This pre-read mirrors one ProxyManager internal —
-      // a deliberate cost: uniform steps + hang-visibility beat keeping the
-      // flag private. Two accepted consequences: (1) the
-      // { skipped: true, reason: 'no-base-domain' } path IS reported,
-      // because it really runs its DB queries and conf attempt - showing
-      // "edge proxy" for a misconfigured domain is not a lie, and branching
-      // on every skip reason was the rejected alternative; (2) regenerate()
-      // is documented never-throw, so a throwing regenerate (still reported,
-      // since the step began) is a contract pinned by test, not a
-      // production route.
+      // A proxy failure leaves the process running, but must reach the dashboard.
       if (config.deployment.proxyEnabled) report(DEPLOY_STEP.PROXY);
-      try { await ProxyManager.regenerate(); } catch (e) { console.warn(`[proxy] regenerate after start failed: ${e.message}`); }
+      try {
+        const proxy = await ProxyManager.regenerate();
+        if (config.deployment.proxyEnabled && proxy?.ok === false) {
+          proxyWarning = proxy.message || proxy.reason || 'Proxy configuration failed';
+        }
+      } catch (e) {
+        proxyWarning = e.message;
+        console.warn(`[proxy] regenerate after start failed: ${e.message}`);
+      }
       perf.lap('proxy regenerate');
     } catch (err) {
+      // A slow service may still be online in PM2 after the readiness timeout.
+      // Preserve the ability to stop it without marking the revision deployed.
+      if (launching) await this.reconcileStatus(appId).catch(() => {});
       perfLine(app.name, 'deployApp FAILED after', perf.total(), err.message);
       if (gitClaimed) {
-        await queries.finishGitSync(appId, { status: 'failed', error: err.message, deployedCommit: gitCommit });
+        await queries.finishGitSync(appId, { status: 'failed', error: err.message });
       }
       throw err;
     }
@@ -281,7 +282,9 @@ class DeployManager {
     }
 
     perfLine(app.name, 'deployApp total', perf.total());
-    return AppManager.getAppById(appId);
+    const result = await AppManager.getAppById(appId);
+    if (proxyWarning) result.proxyWarning = proxyWarning;
+    return result;
   }
 
   /**
@@ -321,7 +324,7 @@ class DeployManager {
     }
 
     // Restart the process
-    await ProcessManager.restartProcess(app.name);
+    await ProcessManager.restartProcess(app.name, app.port);
 
     return AppManager.getAppById(appId);
   }

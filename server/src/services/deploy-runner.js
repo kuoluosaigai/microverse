@@ -71,7 +71,9 @@ class DeployRunner {
     Promise.resolve()
       .then(() => workFn(ctx))
       .then(
-        () => DeployJobs.finish(app.id, { ok: true }),
+        (result) => DeployJobs.finish(app.id, result?.proxyWarning
+          ? { ok: true, message: `Proxy: ${result.proxyWarning}` }
+          : { ok: true }),
         (error) => {
           const message = messageFrom(error);
           // Nobody is listening on a socket any more — the platform log is the

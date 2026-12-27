@@ -20,8 +20,8 @@ class BackupManager {
    * @param {{id:number,name:string,deploy_type:string,path:string}} app
    * @returns {Promise<{buffer:Buffer, filename:string}>}
    */
-  static async createBackup(app) {
-    const env = await queries.getAppEnv(app.id); // [{key, value}]
+  static async createBackup(app, { includeEnv = true } = {}) {
+    const env = includeEnv ? await queries.getAppEnv(app.id) : []; // [{key, value}]
     const manifest = {
       version: 1,
       name: app.name,
@@ -32,9 +32,11 @@ class BackupManager {
     zip.addFile(MANIFEST_NAME, JSON.stringify(manifest, null, 2));
     if (fs.existsSync(app.path)) {
       // A git working copy is platform state, not user content: skip any entry
-      // whose path contains a `.git` segment. Other dotfiles are kept.
+      // whose path contains a `.git` segment. Optionally omit .env files as well.
       zip.addLocalFolder(app.path, 'files', (entryPath) =>
-        !entryPath.split(/[\\/]/).includes('.git')
+        !entryPath.split(/[\\/]/).includes('.git') &&
+        (includeEnv || (!/(^|[\\/])\.env(?:\.|$)/i.test(entryPath) &&
+          !/(^|[\\/])pm2\..*\.config\.cjs$/i.test(entryPath)))
       );
     }
     return { buffer: zip.toBuffer(), filename: `${app.name}-backup.zip` };

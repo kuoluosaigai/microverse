@@ -16,14 +16,15 @@ function Dashboard() {
   const { t } = useTranslation()
   const appConfig = useAppConfig()
   const [apps, setApps] = useState([])
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [lastUpdated, setLastUpdated] = useState(null)
+  const [query, setQuery] = useState('')
+  const [issuesOnly, setIssuesOnly] = useState(false)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [startingId, setStartingId] = useState(null)
   const [dialog, setDialog] = useState(null)
   const selectedApp = dialog && apps.find(app => app.id === dialog.id)
-
-  const translation = useRef(t)
-  useEffect(() => { translation.current = t }, [t])
 
   const poller = useRef(null)
   const refreshApps = () => poller.current?.refresh()
@@ -33,10 +34,14 @@ function Dashboard() {
       if (mode === 'refresh') setRefreshing(true)
       try {
         const data = await getAllApps(signal)
-        if (!signal.aborted) setApps(data)
+        if (!signal.aborted) {
+          setApps(data)
+          setLoadFailed(false)
+          setLastUpdated(new Date())
+        }
       } catch (error) {
         if (signal.aborted) return
-        if (mode !== 'silent') message.error(translation.current('messages.operationFailed'))
+        setLoadFailed(true)
         console.error('Error loading apps:', error)
       } finally {
         if (!signal.aborted) {
@@ -117,6 +122,12 @@ function Dashboard() {
   const lead = t('dashboard.lead', { count: apps.length })
   const suffix = runningCount ? ' ' + t('dashboard.runningSuffix', { count: runningCount }) : ''
 
+  const visibleApps = apps.filter(app => {
+    const issue = app.git?.pending_restart || app.git?.last_status === 'failed' ||
+      app.deploy?.status === 'failed' || (app.deploy?.status === 'succeeded' && app.deploy.message)
+    return (!issuesOnly || issue) && app.name.toLowerCase().includes(query.trim().toLowerCase())
+  })
+
   const right = (
     <>
       <button
@@ -155,11 +166,26 @@ function Dashboard() {
 
   return (
     <EditorialShell right={right}>
-      {!loading && <div className="lead">{lead}{suffix}</div>}
+      {loadFailed && (
+        <div role="alert" className="load-alert">
+          {t('dashboard.loadFailed')}
+          {lastUpdated && ' ' + t('dashboard.stale', { time: lastUpdated.toLocaleTimeString() })}
+          <button className="text-link" disabled={refreshing} onClick={refreshApps}>{t('dashboard.retry')}</button>
+        </div>
+      )}
+      {lastUpdated && <div className="lead">{lead}{suffix}</div>}
+      {apps.length > 0 && (
+        <div className="list-tools">
+          <input type="search" aria-label={t('dashboard.search')} placeholder={t('dashboard.search')}
+            value={query} onChange={e => setQuery(e.target.value)} />
+          <label><input type="checkbox" checked={issuesOnly} onChange={e => setIssuesOnly(e.target.checked)} />
+            {' '}{t('dashboard.issues')}</label>
+        </div>
+      )}
 
       {loading ? (
         <div className="loading-line">{t('dashboard.loading')}</div>
-      ) : apps.length === 0 ? (
+      ) : !lastUpdated ? null : apps.length === 0 ? (
         <div className="empty">
           <h2>{t('dashboard.noApps')}</h2>
           <p>{t('dashboard.noAppsDesc')}</p>
@@ -171,9 +197,11 @@ function Dashboard() {
             {t('dashboard.emptyCta')}
           </button>
         </div>
+      ) : !visibleApps.length ? (
+        <p className="loading-line">{t('dashboard.noMatch')}</p>
       ) : (
         <ul className="app-list">
-          {apps.map((app, i) => (
+          {visibleApps.map((app, i) => (
             <AppRow
               key={app.id}
               app={app}

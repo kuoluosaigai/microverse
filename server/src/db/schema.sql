@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS app_git_source (
   auto_update INTEGER NOT NULL DEFAULT 1,
   webhook_secret TEXT NOT NULL,
   deployed_commit TEXT,
+  pending_restart TEXT,
   remote_commit TEXT,
   synced_at DATETIME,
   last_status TEXT NOT NULL DEFAULT 'idle',

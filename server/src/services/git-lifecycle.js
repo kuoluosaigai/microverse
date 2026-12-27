@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('../config');
 const { platformManagedNames } = require('../utils/stale-files');
+const { DEPLOY_STEP } = require('../utils/deploy-steps');
 const { perfLine } = require('../utils/lap-timer');
 
 // DB / PM2 / npm services are required lazily inside the methods that use them.
@@ -198,7 +199,7 @@ class GitLifecycle {
     const deployedCommit = source.deployed_commit || null;
     const remoteCommit = await this.remoteHead(source);
     await db().queries.setGitRemoteCommit(app.id, remoteCommit);
-    return { remoteCommit, deployedCommit, upToDate: remoteCommit === deployedCommit };
+    return { remoteCommit, deployedCommit, upToDate: !!remoteCommit && !source.pending_restart && remoteCommit === deployedCommit };
   }
 
   /**
@@ -371,7 +372,7 @@ class GitLifecycle {
    * best-effort npm rebuild, and records the failure with the OLD commit (or
    * leaves deployed_commit NULL when nothing was ever deployed). A restart
    * failure is different — the new files are already valid, so it keeps the new
-   * commit and only reports failed (no rollback).
+   * checkout pending restart, without advancing the last confirmed commit.
    * `logFile`/`onStep` are the optional deploy-job context (Task 9, same
    * threading decision 8 established for start): forwarded to BOTH
    * NpmLifecycle.ensureBuilt call sites — the forward build and the
@@ -453,11 +454,6 @@ class GitLifecycle {
     // PM2 is the source of truth, but a PM2-less machine must not look stopped.
     const wasRunning = await this.isProcessRunning(app);
 
-    // Whether a deployed state exists to fall back to. When it does not, a
-    // failed first sync must leave deployed_commit NULL so the next attempt
-    // retries the build instead of calling the never-built commit up-to-date.
-    const hadDeployedCommit = !!source.deployed_commit;
-
     let newSha = null;
     let prevSha = null;
     try {
@@ -469,29 +465,26 @@ class GitLifecycle {
       await this.setRemote(app.path, source.url);
       newSha = await this.fetchHead(app.path, source.branch);
 
-      if (newSha === source.deployed_commit && await this.isWorktreeClean(app.path, app)) {
-        // Same commit AND no user dirt: nothing to fetch/reset/rebuild. The
-        // per-app nginx files are platform-owned and do not count as dirt.
-        // Still record the success (and advance synced_at) via deployedCommit.
+      const head = await this.currentHead(app.path);
+      const cleanMatch = head === newSha && await this.isWorktreeClean(app.path, app);
+      if (cleanMatch && !source.pending_restart && newSha === source.deployed_commit) {
         await db().queries.finishGitSync(app.id, { status: 'success', deployedCommit: newSha });
         return { status: 'up-to-date', deployedCommit: newSha, error: null };
       }
 
-      prevSha = await this.currentHead(app.path);
-      await this.gitExec(['reset', '--hard', 'FETCH_HEAD'], { cwd: app.path });
-      // -fd only: never -x, plus -e exclusions so node_modules and the per-app
-      // nginx config/pid/logs survive (the running nginx needs its -c file).
-      await this.gitExec(this.cleanArgs(app), { cwd: app.path });
-
-      if (app.deploy_type === 'npm') {
-        // `ctx || undefined` — not `ctx`: without job context the recorded
-        // call must stay exactly 2-arg (git-lifecycle-sync asserts the third
-        // argument is undefined).
-        await npmLifecycle().ensureBuilt(app.id, app.path, ctx || undefined);
+      // A clean checkout built during the previous attempt needs only the
+      // failed restart. Dirty files or a newer remote still require a build.
+      if (!(cleanMatch && source.pending_restart === newSha)) {
+        prevSha = head;
+        await this.gitExec(['reset', '--hard', 'FETCH_HEAD'], { cwd: app.path });
+        await this.gitExec(this.cleanArgs(app), { cwd: app.path });
+        if (app.deploy_type === 'npm') {
+          await npmLifecycle().ensureBuilt(app.id, app.path, ctx || undefined);
+        }
       }
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
-      const rollbackTo = prevSha || source.deployed_commit || null;
+      const rollbackTo = prevSha;
       if (rollbackTo) {
         try {
           await this.gitExec(['reset', '--hard', rollbackTo], { cwd: app.path });
@@ -500,7 +493,7 @@ class GitLifecycle {
           // which commit the app should be running.
         }
       }
-      if (app.deploy_type === 'npm') {
+      if (rollbackTo && app.deploy_type === 'npm') {
         try {
           // Force: the restored package.json/lockfile match the stored install
           // fingerprint, so the fingerprint gates would skip the very install
@@ -516,33 +509,25 @@ class GitLifecycle {
           // Best-effort only: never mask the original error.
         }
       }
-      // Never advertise a commit as deployed when there was no prior deployed
-      // state: that would make a same-SHA retry "up-to-date" and skip the
-      // rebuild, silently masking this failure.
-      const recordedCommit = hadDeployedCommit ? rollbackTo : null;
-      await db().queries.finishGitSync(app.id, {
-        status: 'failed',
-        error: message,
-        deployedCommit: recordedCommit
-      });
-      return { status: 'failed', deployedCommit: recordedCommit, error: message };
+      await db().queries.finishGitSync(app.id, { status: 'failed', error: message });
+      return { status: 'failed', deployedCommit: source.deployed_commit, error: message };
     }
 
-    // Files are in place. Only a running npm app has anything to reload; static
-    // deploys serve from disk. Re-check PM2 after the build so a stop issued
-    // mid-build wins (never resurrect a process the operator stopped).
-    if (wasRunning && app.deploy_type === 'npm' && (await this.isProcessRunning(app))) {
-      try {
-        await processManager().restartProcess(app.name);
-      } catch (err) {
-        const message = `Restart failed: ${err && err.message ? err.message : String(err)}`;
-        // No rollback: the new commit is valid, only the reload failed.
-        await db().queries.finishGitSync(app.id, {
-          status: 'failed',
-          error: message,
-          deployedCommit: newSha
-        });
-        return { status: 'failed', deployedCommit: newSha, error: message };
+    // Don't resurrect an intentionally stopped app. A previous restart failure
+    // remains actionable even when PM2 no longer has a running process.
+    if (app.deploy_type === 'npm' && (wasRunning || source.pending_restart)) {
+      const running = wasRunning && await this.isProcessRunning(app);
+      if (running || source.pending_restart) {
+        await db().queries.setPendingRestart(app.id, newSha);
+        try {
+          if (!running) throw new Error('Application is offline. Start it to activate this revision.');
+          try { ctx?.onStep?.(DEPLOY_STEP.LAUNCH); } catch { /* progress is advisory */ }
+          await processManager().restartProcess(app.name, app.port);
+        } catch (err) {
+          const message = 'Restart failed: ' + (err?.message || String(err));
+          await db().queries.finishGitSync(app.id, { status: 'failed', error: message });
+          return { status: 'failed', deployedCommit: source.deployed_commit, error: message };
+        }
       }
     }
 

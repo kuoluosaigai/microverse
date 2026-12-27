@@ -58,3 +58,26 @@ test('restore a backup with an invalid manifest name -> 400', async () => {
   assert.equal(restore.status, 400);
   assert.match(restore.body.error.message, /Invalid app name/);
 });
+
+test('backup can omit managed variables and nested .env files', async () => {
+  const { queries } = require('../helpers/setup');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const AdmZip = require('adm-zip');
+  const created = await agent.post('/api/apps').send({ name: 'bk-env', deploy_type: 'npm' }).expect(201);
+  const app = await queries.getAppById(created.body.data.id);
+  await require('../../services/app-manager').setAppEnv(app.id, [{ key: 'TOKEN', value: 'demo' }]);
+  fs.mkdirSync(path.join(app.path, 'sub'));
+  for (const name of ['.env', 'sub/.env.local', 'pm2.bk-env.config.cjs', 'app.js']) fs.writeFileSync(path.join(app.path, name), 'sample');
+  for (const include of [true, false]) {
+    const response = await agent.get('/api/apps/' + app.id + '/backup' + (include ? '' : '?includeEnv=false'))
+      .responseType('blob').expect(200);
+    const zip = new AdmZip(response.body);
+    assert.ok(zip.getEntry('files/app.js'));
+    assert.equal(Boolean(zip.getEntry('files/.env')), include);
+    assert.equal(Boolean(zip.getEntry('files/pm2.bk-env.config.cjs')), include);
+    assert.equal(Boolean(zip.getEntry('files/sub/.env.local')), include);
+    assert.equal(JSON.parse(zip.readAsText('microverse-manifest.json')).env.length, include ? 1 : 0);
+  }
+  await agent.delete('/api/apps/' + app.id).expect(200);
+});

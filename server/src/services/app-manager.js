@@ -23,6 +23,7 @@ function toGitSummary(row) {
     branch: row.branch,
     auto_update: row.auto_update,
     deployed_commit: row.deployed_commit,
+    ...(row.pending_restart ? { pending_restart: row.pending_restart } : {}),
     remote_commit: row.remote_commit,
     synced_at: row.synced_at,
     last_status: row.last_status,

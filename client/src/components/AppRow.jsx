@@ -1,7 +1,6 @@
 import { useNavigate } from 'react-router-dom'
 import { Switch } from 'antd'
 import { useTranslation } from 'react-i18next'
-import { backupAppUrl } from '../api/apps'
 import { useAppConfig } from '../context/AppConfigContext'
 import { buildAppUrl, buildRootUrl } from '../utils/app-url'
 
@@ -10,24 +9,6 @@ import { buildAppUrl, buildRootUrl } from '../utils/app-url'
 // and the denominator drops the `queued`/`done` bookends. Keep in sync with
 // the server — a step missing from the i18n tables renders as a raw key.
 const DEPLOY_STEPS = ['queued', 'git', 'validate', 'install', 'build', 'nginx', 'launch', 'proxy', 'done']
-
-// Terminal (failed) summaries stop being shown this long after the job
-// finished (spec decision 6 sketch: "任务终态摘要 3 分钟后不再显示"; the
-// duration is an implementation choice). Re-evaluated on every render, which
-// the Dashboard's 10s silent refresh guarantees — no timer here.
-const DEPLOY_SUMMARY_TTL_MS = 3 * 60 * 1000
-
-// SQLite CURRENT_TIMESTAMP is UTC without a zone marker (GitModal.formatTime
-// does the same fix-up). Unparseable/missing ⇒ treated as fresh, so a
-// formatting surprise hides nothing.
-const isFreshTerminal = (finishedAt) => {
-  if (!finishedAt) return true
-  const raw = String(finishedAt)
-  const iso = raw.includes('T') ? raw : raw.replace(' ', 'T')
-  const ms = new Date(iso.endsWith('Z') ? iso : `${iso}Z`).getTime()
-  if (Number.isNaN(ms)) return true
-  return Date.now() - ms < DEPLOY_SUMMARY_TTL_MS
-}
 
 function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, startingId }) {
   const navigate = useNavigate()
@@ -39,9 +20,8 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
   // defensive.
   const deploy = app.deploy ?? null
   const deploying = Boolean(deploy && deploy.live)
-  const deployFailedInline = Boolean(
-    deploy && !deploy.live && deploy.status === 'failed' && isFreshTerminal(deploy.finishedAt)
-  )
+  const deployFailedInline = deploy?.status === 'failed'
+  const warning = deploy?.status === 'succeeded' && deploy.message
   const stepIndex = deploy && deploy.step ? DEPLOY_STEPS.indexOf(deploy.step) : -1
   const busyTitle = deploying ? t('appCard.deploy.busy') : undefined
   // "Step N of M": the numerator is indexOf(step) WITHOUT +1, because the
@@ -104,15 +84,20 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
             )}
           </div>
         )}
-        {(deploying || deployFailedInline) && (
+        {app.git?.pending_restart && <div className="sub issue">{t('appCard.pendingRestart')}</div>}
+        {app.git?.last_status === 'failed' && !deployFailedInline && (
+          <div className="sub issue">{app.git.last_error || t('common.error')}</div>
+        )}
+        {deploy && (
           <div className="sub" style={{ textTransform: 'none', marginTop: 2 }}>
+            {warning && <span className="issue">⚠ {warning} </span>}
             {deployFailedInline && <span style={{ color: '#cf1322' }}>{`✖ ${deploy.message || '—'}`}</span>}
             <button
               className="text-link"
               style={{ marginLeft: deployFailedInline ? 8 : 0 }}
               onClick={() => onDialog('deploy')}
             >
-              {t('appCard.deploy.log')}
+              {t(deploying ? 'appCard.deploy.log' : 'appCard.latestDeploy')}
             </button>
           </div>
         )}
@@ -188,56 +173,51 @@ function AppRow({ app, index, onStart, onStop, onDialog, onToggleDefault, starti
             {t('appCard.upload')}
           </button>
         )}
-        <button
-          className="act"
-          onClick={() => {
-            const a = document.createElement('a')
-            a.href = backupAppUrl(app.id)
-            a.download = `${app.name}-backup.zip`
-            document.body.appendChild(a)
-            a.click()
-            document.body.removeChild(a)
-          }}
-        >
-          {t('appCard.backup')}
-        </button>
-        {app.deploy_type === 'npm' && (
-          <button
-            className="act"
-            onClick={() => onDialog('env')}
-            disabled={deploying}
-            title={busyTitle}
-          >
-            {t('appCard.env')}
-          </button>
-        )}
-        <button
-          className="act"
-          onClick={() => onDialog('git')}
-          disabled={deploying}
-          title={busyTitle}
-        >
-          {t('appCard.git')}
-        </button>
-        {appConfig?.proxyEnabled && isRunning && app.port && (
-          <span className="default-toggle" title={busyTitle}>
-            <Switch
-              size="small"
-              checked={!!app.is_default}
+        <details className="more-actions">
+          <summary className="act">{t('appCard.more')}</summary>
+          <div className="extra-actions">
+            <button className="act" onClick={() => onDialog('backup')}>
+              {t('appCard.backup')}
+            </button>
+            {app.deploy_type === 'npm' && (
+              <button
+                className="act"
+                onClick={() => onDialog('env')}
+                disabled={deploying}
+                title={busyTitle}
+              >
+                {t('appCard.env')}
+              </button>
+            )}
+            <button
+              className="act"
+              onClick={() => onDialog('git')}
               disabled={deploying}
-              onChange={(checked) => onToggleDefault(app, checked)}
-            />
-            <span className="default-toggle__label">{t('appCard.rootDefault')}</span>
-          </span>
-        )}
-        <button
-          className="act"
-          onClick={() => onDialog('delete')}
-          disabled={isRunning || deploying}
-          title={busyTitle}
-        >
-          {t('appCard.delete')}
-        </button>
+              title={busyTitle}
+            >
+              {t('appCard.git')}
+            </button>
+            {appConfig?.proxyEnabled && isRunning && app.port && (
+              <span className="default-toggle" title={busyTitle}>
+                <Switch
+                  size="small"
+                  checked={!!app.is_default}
+                  disabled={deploying}
+                  onChange={(checked) => onToggleDefault(app, checked)}
+                />
+                <span className="default-toggle__label">{t('appCard.rootDefault')}</span>
+              </span>
+            )}
+            <button
+              className="act"
+              onClick={() => onDialog('delete')}
+              disabled={isRunning || deploying}
+              title={busyTitle}
+            >
+              {t('appCard.delete')}
+            </button>
+          </div>
+        </details>
       </div>
     </li>
   )
