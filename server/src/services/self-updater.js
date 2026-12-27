@@ -164,6 +164,7 @@ class SelfUpdater {
     this.pm2Name = o.pm2Name || config.pm2.instanceName;
     this.ref = o.ref || config.selfUpdate.ref;
     this.remote = o.remote || config.selfUpdate.remote;
+    this.automatic = !!o.automatic;
     this.fromSha = o.fromSha || null;
     this.toSha = o.toSha || null;
 
@@ -199,6 +200,7 @@ class SelfUpdater {
 
     this.state = {
       status: 'running',
+      automatic: this.automatic,
       step: 'queued',
       fromSha: this.fromSha,
       toSha: this.toSha,
@@ -311,7 +313,9 @@ class SelfUpdater {
 
   removeLock() {
     try {
-      fs.rmSync(this.paths.lockPath, { force: true });
+      if (UpdateManager.readState(this.paths.lockPath)?.pid === process.pid) {
+        fs.rmSync(this.paths.lockPath, { force: true });
+      }
     } catch (_err) {
       // Best-effort.
     }
@@ -349,6 +353,10 @@ class SelfUpdater {
       throw new Error('git 仓库是 shallow clone，无法安全判断祖先关系');
     }
 
+    if (this.automatic) {
+      const branch = await this.git(['branch', '--show-current']);
+      if (branch.stdout.trim() !== this.ref) throw new Error('自动更新仅允许更新当前跟踪的分支');
+    }
     const head = await this.git(['rev-parse', 'HEAD']);
     const headSha = head.stdout.trim();
     if (!headSha) {
@@ -375,12 +383,10 @@ class SelfUpdater {
     }
 
     const tip = (await this.git(['rev-parse', remoteRef])).stdout.trim();
-    if (UpdateManager.isValidSha(tip)) {
-      this.toSha = tip;
-      this.save({ toSha: tip });
-    } else if (!this.toSha) {
-      throw new Error('无法解析远端版本');
-    }
+    if (!UpdateManager.isValidSha(tip)) throw new Error('无法解析远端版本');
+    if (this.toSha && this.toSha !== tip) throw new Error('远端提交已变化，等待重新检查');
+    this.toSha = tip;
+    this.save({ toSha: tip });
   }
 
   /** Best-effort DB snapshot, then clear any stale staging directories. */
@@ -403,7 +409,7 @@ class SelfUpdater {
   }
 
   async pullStep() {
-    await this.git(['merge', '--ff-only', `${this.remote}/${this.ref}`], FETCH_TIMEOUT_MS);
+    await this.git(['merge', '--ff-only', this.toSha], FETCH_TIMEOUT_MS);
   }
 
   async installStep() {
@@ -501,18 +507,21 @@ class SelfUpdater {
       this.log(`client/dist 恢复失败：${errorMessage(distErr)}`);
     }
 
+    const failures = [];
     try {
       await this.runNpm(
         ['install', '--include=dev', '--no-audit', '--no-fund'],
         { cwd: this.repoRoot, timeout: NPM_TIMEOUT_MS }
       );
     } catch (npmErr) {
-      this.log(`回滚后 npm install 失败（忽略）：${errorMessage(npmErr)}`);
+      failures.push('依赖恢复失败');
+      this.log(`回滚后 npm install 失败：${errorMessage(npmErr)}`);
     }
 
     try {
       await this.runPm2(['reload', this.pm2Name], { timeout: PM2_TIMEOUT_MS });
     } catch (pm2Err) {
+      failures.push('进程重载失败');
       this.log(`回滚后 reload 失败：${errorMessage(pm2Err)}`);
     }
 
@@ -523,7 +532,6 @@ class SelfUpdater {
       this.log(`回滚后健康检查失败：${errorMessage(healthErr)}`);
     }
 
-    const failures = [];
     if (!resetOk) failures.push('代码恢复失败');
     if (!distOk) failures.push('dist 恢复失败');
     if (!healthOk) failures.push('健康检查失败');
@@ -586,7 +594,8 @@ class SelfUpdater {
   async run() {
     try {
       if (!this.acquireLock()) {
-        this.save({
+        // Refusal must not replace the active runner's shared state.
+        Object.assign(this.state, {
           status: 'failed',
           step: 'queued',
           error: '另一个更新正在进行中',
@@ -643,6 +652,11 @@ class SelfUpdater {
       this.log(`更新失败：${message}`);
     } finally {
       this.removeLock();
+      if (this.state.status === 'failed' || this.state.status === 'rolled_back') {
+        await require('./update-policy').notifyFailure({
+          status: this.state.status, step: this.state.step, sha: this.toSha
+        });
+      }
     }
 
     return this.state;

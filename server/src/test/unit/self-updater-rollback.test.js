@@ -237,3 +237,22 @@ test('pollHealth gives up at the deadline', async () => {
   });
   assert.equal(ok, false);
 });
+
+test('refuses a moving remote tip before fast-forwarding an approved revision', async () => {
+  const { repoRoot } = fixture();
+  const calls = [];
+  const result = await runUpdate({ ...deps(repoRoot, calls), toSha: 'c'.repeat(40) });
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /远端提交已变化/);
+  assert.ok(!calls.some(c => c.includes('git merge --ff-only') || c.includes('npm install')));
+});
+
+test('rollback cannot report recovery after a failed PM2 reload even when the old worker responds', async () => {
+  const { repoRoot } = fixture();
+  const result = await runUpdate({
+    ...deps(repoRoot, [], { failNpm: 'build:staging' }),
+    runPm2: async () => { throw new Error('pm2 unavailable'); }
+  });
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /进程重载失败/);
+});

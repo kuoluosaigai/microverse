@@ -29,7 +29,8 @@ async function openDashboard(t, state) {
       '/api/auth/me': { user },
       '/api/auth/login': { user },
       '/api/config': { upload: { maxFileSize: 104857600 } },
-      '/api/system/version': { current: { version: '1.0.0' } },
+      '/api/system/version': state.version || { current: { version: '1.0.0' } },
+      '/api/system/update/status': { state: { status: 'idle' }, logTail: [] },
       '/api/apps': state.apps || [],
       '/api/apps/1/deploy': { job: state.apps?.[0].deploy, logTail: ['saved log output'] },
     }[path]
@@ -126,4 +127,28 @@ test('rank apps by CPU, filter HTTP issues and inspect the attempted revision', 
   await page.getByRole('button', { name: '部署记录' }).click()
   await page.getByText('abababab').waitFor()
   await page.getByText('unhealthy').waitFor()
+})
+
+test('automatic updates show the schedule, workflow and a refreshable delivery diagnosis', async t => {
+  const checks = { window: '23:00-05:00', requireCI: true, workflow: 'verify.yml', interval: 15 }
+  const page = await openDashboard(t, {
+    loggedIn: true, apps: [{ id: 1, name: 'demo', deploy_type: 'npm', status: 'running' }],
+    version: { current: { version: '1.0.0', shortSha: 'ab12345' }, updateEnabled: true,
+      automation: { ...checks, enabled: true, outcome: 'ci_pending' } }
+  })
+  await page.getByRole('button', { name: /ab12345/ }).click()
+  await page.getByText(/等待工作流完成/).waitFor()
+  assert.match(await page.locator('.update-checks').innerText(), /23:00-05:00/)
+  await page.locator('.ant-modal-footer button').click()
+  let verified = false
+  await page.route('**/api/apps/1/git', route => route.fulfill({ json: {
+    success: true, data: { url: 'https://github.com/o/r', branch: 'main', autoUpdate: true,
+      diagnostics: { ...checks, polling: true, webhook_result: verified ? 'push' : 'invalid_signature' } }
+  } }))
+  await page.locator('summary').click()
+  await page.getByRole('button', { name: 'Git', exact: true }).click()
+  await page.getByText(/签名无效/).waitFor()
+  verified = true
+  await page.getByRole('button', { name: '刷新诊断' }).click()
+  await page.getByText(/已收到匹配的推送/).waitFor()
 })

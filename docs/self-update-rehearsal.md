@@ -5,7 +5,13 @@ Ubuntu + PM2 cluster 机器上验掉，并且**验的是失败路径**（回滚�
 
 自更新的执行体是 8 步（`server/src/services/self-updater.js`）：
 `preflight → fetch → backup → pull → install → build → reload → health`，失败则回滚代码 + `dist` 并二次 reload。
-它**只在 Linux 上可执行**（`update-manager.js:277` 显式拒绝 win32），所以这份清单必须在服务器上跑。
+请在隔离的 Linux 或 macOS 测试实例运行，使用独立的 `PM2_HOME`、数据库、端口和 Git 测试仓库。保留 PM2 默认进程树清理。首次升级到新启动器请手动安装。
+
+## 无人值守回归
+
+- 使用单独的测试仓库，在其主分支推送仅修改文档的提交。启用 `SELF_UPDATE_ENABLED`、`SELF_UPDATE_AUTO` 和 `SELF_UPDATE_REQUIRE_CI`，将间隔设为 1 分钟。确认 CI 未通过时工作区保持原样，成功后自动完成健康检查和解锁。
+- 若测试只使用本机文件仓库，显式设 `SELF_UPDATE_REQUIRE_CI=false`。在测试仓库提交会使暂存构建失败的变更。确认自动恢复原版本、保留应用文件与登录会话、仅通知一次、下一轮保持暂停。
+- 修复测试仓库后手动更新，验证恢复自动检查。用测试应用验证停用自动部署、错分支、签名错误及推送延迟。
 
 > 约定：`REPO` = 仓库根目录（如 `/home/ubuntu/microverse`），`NAME` = `PM2_INSTANCE_NAME`（默认 `microverse-server`）。
 
@@ -32,8 +38,7 @@ tail -f "$REPO/data/update.log"
 watch -n1 "cat $REPO/data/update-state.json 2>/dev/null; echo; pm2 list | grep -E 'microverse|app'"
 ```
 
-**先确认没有应用正在部署**：目前（本清单撰写时）部署仍是同步请求，平台 reload 会把在跑的
-`npm install` 打断。等所有应用状态稳定再开始。
+平台部署锁会阻止更新与应用部署重叠。请等待已有部署完成后再演练。
 
 > 演练会真的替换服务器上的代码。失败注入用**测试分支**，绝不推给 `main`。
 > `SELF_UPDATE_REF` 指到测试分支即可，验完改回 `main`。
@@ -59,7 +64,7 @@ curl -s -b "connect.sid=<你的会话cookie>" localhost:5000/api/system/version 
 ```bash
 # .env
 SELF_UPDATE_ENABLED=true
-SELF_UPDATE_REF=main            # 本阶段用 main：只验"检测到新版本"和 badge 变化
+SELF_UPDATE_REF=rehearsal       # 仅在测试仓库使用同名分支
 pm2 reload "$NAME"
 ```
 
@@ -68,7 +73,7 @@ pm2 reload "$NAME"
 ```bash
 cd "$REPO" && git pull --ff-only         # 确保本地与 origin/main 同步
 # 在另一台机器/或本仓库临时分支上提交一个 docs 改动并推到 main：
-echo "- rehearsal $(date -Is)" >> README.md && git commit -aqm "chore: self-update rehearsal commit" && git push origin HEAD:main
+echo "- rehearsal $(date -Is)" >> README.md && git commit -aqm "chore: self-update rehearsal commit" && git push origin HEAD:rehearsal
 ```
 
 - [ ] 刷新页面 → badge 出现"有新版本"

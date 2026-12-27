@@ -1,6 +1,5 @@
 const { test, before, mock } = require('node:test');
 const assert = require('node:assert/strict');
-const EventEmitter = require('events');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -25,10 +24,7 @@ function tmpPaths() {
 }
 
 function makeChild(pid) {
-  const child = new EventEmitter();
-  if (pid !== undefined) child.pid = pid;
-  child.unref = () => {};
-  return child;
+  return { pid };
 }
 
 function stubGit(overrides = {}) {
@@ -146,7 +142,8 @@ test('startUpdate claims the lock and spawns the runner with from/to shas', asyn
     assert.equal(calls.length, 1);
     assert.equal(calls[0].file, process.execPath);
     assert.deepEqual(calls[0].args.slice(-4), ['--from', SHA, '--to', NEW_SHA]);
-    assert.equal(calls[0].options.detached, true);
+    assert.equal(calls[0].options.cwd, paths.repoRoot);
+    assert.equal(path.basename(calls[0].args[0]), 'launch-update.js');
 
     const lock = JSON.parse(fs.readFileSync(paths.lockPath, 'utf8'));
     assert.equal(lock.pid, 4242);
@@ -204,12 +201,11 @@ test('startUpdate preempts a stale lock once', async () => {
 
 test('startUpdate records a failed state and drops the lock when the spawn errors', async () => {
   const paths = tmpPaths();
-  const child = makeChild(4242);
-  mock.method(UpdateManager, 'spawnDetached', () => child);
+  mock.method(UpdateManager, 'spawnDetached', async () => { throw new Error('boom'); });
   try {
     const r = await UpdateManager.startUpdate({ fromSha: SHA, toSha: NEW_SHA, paths });
-    assert.equal(r.ok, true);
-    child.emit('error', new Error('boom'));
+    assert.equal(r.ok, false);
+    assert.equal(r.httpStatus, 500);
 
     const state = UpdateManager.readState(paths.statePath);
     assert.equal(state.status, 'failed');
@@ -359,4 +355,45 @@ test('claimLock preempts an unparsable lock older than two hours', () => {
   assert.deepEqual(r, { ok: true });
   const lock = JSON.parse(fs.readFileSync(paths.lockPath, 'utf8'));
   assert.equal(lock.pid, process.pid);
+});
+
+test('a Linux zombie cannot keep the update lock live or hide interrupted work', { skip: process.platform !== 'linux' }, async t => {
+  const paths = tmpPaths();
+  const record = { pid: process.pid, step: 'reload', status: 'running', startedAt: new Date().toISOString() };
+  UpdateManager.writeState(paths.statePath, record);
+  UpdateManager.writeState(paths.lockPath, record);
+  t.mock.method(UpdateManager, 'getPaths', () => paths);
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => file === '/proc/' + process.pid + '/stat'
+    ? process.pid + ' (worker ) detached) Z 1 1' : read(file, ...args));
+  assert.equal(UpdateManager.isUpdateRunning(), false);
+  assert.equal(UpdateManager.getIncompleteUpdate().step, 'reload');
+  assert.equal((await UpdateManager.getUpdateStatus()).state.status, 'failed');
+  assert.equal(UpdateManager.claimLock(paths, new Date().toISOString()).ok, true);
+});
+
+test('launcher exits before the final PID takes ownership and is outside the worker tree', { skip: process.platform === 'win32' }, async () => {
+  const paths = tmpPaths();
+  const dir = path.join(paths.repoRoot, 'scripts');
+  const report = path.join(paths.repoRoot, 'report.json');
+  fs.mkdirSync(dir);
+  fs.copyFileSync(path.resolve(__dirname, '../../../../scripts/launch-update.js'), path.join(dir, 'launch-update.js'));
+  fs.writeFileSync(path.join(dir, 'self-update.js'), `
+    const fs = require('node:fs');
+    let attempts = 0;
+    const timer = setInterval(() => {
+      if (++attempts > 200) process.exit(1);
+      const lock = JSON.parse(fs.readFileSync('data/update.lock'));
+      if (lock.pid !== process.pid) return;
+      clearInterval(timer);
+      fs.writeFileSync('report.json', JSON.stringify([process.pid, process.ppid, process.argv.slice(2)]));
+    }, 25);
+  `);
+  const started = await UpdateManager.startUpdate({ fromSha: SHA, toSha: NEW_SHA, paths, automatic: true });
+  assert.equal(started.ok, true);
+  for (let i = 0; i < 200 && !fs.existsSync(report); i++) await new Promise(resolve => setTimeout(resolve, 25));
+  const [pid, parent, argv] = JSON.parse(fs.readFileSync(report));
+  assert.equal(pid, started.pid);
+  assert.notEqual(parent, process.pid);
+  assert.deepEqual(argv, ['--handoff', '--automatic', '--from', SHA, '--to', NEW_SHA]);
 });

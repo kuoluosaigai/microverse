@@ -211,3 +211,29 @@ BEGIN
   VALUES (NEW.app_id, NEW.kind, NEW.status,
     (SELECT deployed_commit FROM app_git_source WHERE app_id = NEW.app_id), substr(NEW.message, 1, 2000));
 END;
+
+-- At most one diagnostic record per binding. A new repository or secret
+-- must not inherit proof of delivery from a previous webhook.
+CREATE TABLE IF NOT EXISTS app_update_status (
+  app_id INTEGER PRIMARY KEY REFERENCES app_git_source(app_id) ON DELETE CASCADE,
+  webhook_at INTEGER,
+  webhook_result TEXT,
+  verified_at INTEGER,
+  checked_at INTEGER,
+  outcome TEXT,
+  pending INTEGER NOT NULL DEFAULT 0
+);
+CREATE TRIGGER IF NOT EXISTS clear_update_status AFTER UPDATE OF url, branch, webhook_secret ON app_git_source
+WHEN OLD.url IS NOT NEW.url OR OLD.branch IS NOT NEW.branch OR OLD.webhook_secret IS NOT NEW.webhook_secret
+BEGIN
+  DELETE FROM app_update_status WHERE app_id = NEW.app_id;
+END;
+
+-- Keep delivery history when an operator pauses or resumes a binding. An
+-- old queue item or failure badge no longer represents the new setting.
+CREATE TRIGGER IF NOT EXISTS reset_update_schedule AFTER UPDATE OF auto_update ON app_git_source
+WHEN OLD.auto_update IS NOT NEW.auto_update
+BEGIN
+  UPDATE app_update_status SET outcome = NULL, checked_at = NULL, pending = 0
+  WHERE app_id = NEW.app_id;
+END;

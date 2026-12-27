@@ -688,3 +688,16 @@ test('a pending retry cannot revive an app stopped before activation', async () 
   assert.equal(result.deployedCommit, prevSha);
   assert.equal(restart.mock.callCount(), 0);
 });
+
+test('a newer remote revision cannot replace the commit approved by Actions', async () => {
+  const { app, src, prevSha, appPath } = await makeGitApp('ci-approved');
+  mock.method(ProcessManager, 'getProcessStatus', async () => onlineStatus());
+  const builds = mock.method(NpmLifecycle, 'ensureBuilt', async () => {});
+  await commitTo(src, 'two', 'two');
+  const approved = await GitLifecycle.currentHead(src);
+  await commitTo(src, 'three', 'three');
+  const result = await GitLifecycle.sync(app, { expectedSha: approved });
+  assert.equal(result.status, 'superseded');
+  assert.equal(await GitLifecycle.currentHead(appPath), prevSha);
+  assert.equal(builds.mock.callCount(), 0);
+});

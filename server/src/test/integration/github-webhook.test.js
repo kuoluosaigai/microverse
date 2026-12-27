@@ -294,6 +294,23 @@ test('duplicate delivery of the same SHA is idempotent (no second build)', async
   assert.equal(source.last_status, 'success');
 });
 
+test('diagnostics distinguish verified events from signature failures and reset on secret rotation', async () => {
+  const app = await makeBoundApp({ autoUpdate: false });
+  const body = payload();
+  await postWebhook(app.id, body, { event: 'ping' }).expect(200);
+  assert.equal((await queries.getUpdateDiagnostics(app.id)).webhook_result, 'ping');
+  await postWebhook(app.id, body).expect(202);
+  const verified = await queries.getUpdateDiagnostics(app.id);
+  assert.equal(verified.webhook_result, 'push');
+  assert.ok(verified.verified_at);
+  await postWebhook(app.id, body, { signature: 'bad' }).expect(401);
+  const latest = await queries.getUpdateDiagnostics(app.id);
+  assert.equal(latest.webhook_result, 'invalid_signature');
+  assert.equal(latest.verified_at, verified.verified_at);
+  await queries.upsertAppGitSource({ appId: app.id, url: REPO_URL, webhookSecret: 'rotated' });
+  assert.equal(await queries.getUpdateDiagnostics(app.id), undefined);
+});
+
 test('webhook endpoint is rate limited to 120 requests per minute', async () => {
   let limited = null;
   for (let i = 0; i < 140 && !limited; i += 1) {

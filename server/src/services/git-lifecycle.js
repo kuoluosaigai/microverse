@@ -1,3 +1,4 @@
+const appEnv = require('../utils/app-env');
 const { execFile } = require('child_process');
 const util = require('util');
 const fs = require('fs');
@@ -62,7 +63,7 @@ class GitLifecycle {
         cwd,
         timeout: timeoutMs || config.git.timeoutMs,
         maxBuffer: 4 * 1024 * 1024,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+        env: { ...appEnv(), GIT_TERMINAL_PROMPT: '0' }
       });
     } catch (err) {
       const detail = err.stderr || err.message || String(err);
@@ -95,7 +96,7 @@ class GitLifecycle {
    * @param {{ url: string, branch: string }} source
    * @returns {Promise<{ cloned: boolean, commit: string }>}
    */
-  static async ensureRepo(appPath, { url, branch } = {}) {
+  static async ensureRepo(appPath, { url, branch } = {}, expectedSha = null) {
     this.assertSafeArg(url, 'url');
     this.assertSafeArg(branch, 'branch');
 
@@ -119,7 +120,15 @@ class GitLifecycle {
     }
 
     await this.gitExec(['fetch', '--depth', '1', 'origin', branch], { cwd: appPath });
-    await this.gitExec(['checkout', '-B', branch, 'FETCH_HEAD'], { cwd: appPath });
+    if (expectedSha) {
+      const { stdout } = await this.gitExec(['rev-parse', 'FETCH_HEAD'], { cwd: appPath });
+      if (stdout.trim() !== expectedSha) {
+        const error = new Error('Remote changed after verification');
+        error.supersededBy = stdout.trim();
+        throw error;
+      }
+    }
+    await this.gitExec(['checkout', '-B', branch, expectedSha || 'FETCH_HEAD'], { cwd: appPath });
 
     return { cloned: !hadRepo, commit: await this.currentHead(appPath) };
   }
@@ -337,8 +346,25 @@ class GitLifecycle {
    * @returns {Promise<{ commit: string, warning: string|null }>}
    */
   static async prepareForStart(app, source) {
+    let expectedSha;
+    if (source.auto_update && config.automation.appCI) {
+      let result;
+      try {
+        expectedSha = await this.remoteHead(source);
+        result = await require('./update-policy').checkActions(source.url, source.branch, expectedSha);
+      } catch {
+        result = 'unreachable';
+      }
+      if (result !== 'passed') {
+        if (source.deployed_commit && !source.pending_restart && this.hasRepo(app.path) &&
+            await this.currentHead(app.path) === source.deployed_commit) {
+          return { commit: source.deployed_commit, warning: 'GitHub Actions: ' + result };
+        }
+        throw new Error('GitHub Actions: ' + result);
+      }
+    }
     if (!this.hasRepo(app.path)) {
-      const { commit } = await this.ensureRepo(app.path, source); // clone is mandatory
+      const { commit } = await this.ensureRepo(app.path, source, expectedSha); // clone is mandatory
       return { commit, warning: null };
     }
 
@@ -352,6 +378,7 @@ class GitLifecycle {
 
     try {
       const commit = await this.fetchHead(app.path, source.branch);
+      if (expectedSha && commit !== expectedSha) throw new Error('Remote changed after verification');
       await this.retainRevision(app, source, commit);
       await this.gitExec(['reset', '--hard', 'FETCH_HEAD'], { cwd: app.path });
       // -fd only: never -x, plus -e exclusions so node_modules and the per-app
@@ -386,7 +413,7 @@ class GitLifecycle {
    * @param {{ reason?: string, logFile?: string|null, onStep?: ((step: string) => void)|null }} [options]
    * @returns {Promise<{ status: 'busy'|'up-to-date'|'success'|'failed', deployedCommit: string|null, error: string|null }>}
    */
-  static async sync(app, { rollbackCommit = null, reason = 'manual', logFile = null, onStep = null } = {}) {
+  static async sync(app, { rollbackCommit = null, expectedSha = null, reason = 'manual', logFile = null, onStep = null } = {}) {
     void reason; // reserved for callers/logging; outcome is recorded in the DB row
     // null (NOT {}): with no job context the ensureBuilt call sites below
     // must receive exactly the arguments they received before Task 9.
@@ -397,6 +424,7 @@ class GitLifecycle {
     }
 
     // Rollback is local and deliberate: never coalesce with newer remote heads.
+    if (expectedSha) return this.syncAttempt(app, { ...ctx, expectedSha });
     if (rollbackCommit) return this.syncAttempt(app, { ...ctx, rollbackCommit });
 
     // A webhook may land on another worker while this sync builds. `setGitRemoteCommit`
@@ -515,9 +543,19 @@ class GitLifecycle {
         await this.gitExec(['cat-file', '-e', target + '^{commit}'], { cwd: app.path });
         newSha = target;
       } else {
-        if (!this.hasRepo(app.path)) await this.ensureRepo(app.path, source);
-        await this.setRemote(app.path, source.url);
-        newSha = await this.fetchHead(app.path, source.branch);
+        if (ctx?.expectedSha && (!this.hasRepo(app.path) ||
+            (!source.deployed_commit && !await this.currentHead(app.path).catch(() => null)))) {
+          const checkout = await this.ensureRepo(app.path, source, ctx.expectedSha);
+          newSha = checkout.commit;
+        } else {
+          if (!this.hasRepo(app.path)) await this.ensureRepo(app.path, source);
+          await this.setRemote(app.path, source.url);
+          newSha = await this.fetchHead(app.path, source.branch);
+        }
+        if (ctx?.expectedSha && newSha !== ctx.expectedSha) {
+          await db().queries.finishGitSync(app.id, { status: 'update_available', remoteCommit: newSha });
+          return { status: 'superseded', deployedCommit: source.deployed_commit };
+        }
       }
 
       const head = await this.currentHead(app.path);
@@ -532,13 +570,17 @@ class GitLifecycle {
       if (!(cleanMatch && source.pending_restart === newSha)) {
         await this.retainRevision(app, source, newSha);
         prevSha = head;
-        await this.gitExec(['reset', '--hard', target || 'FETCH_HEAD'], { cwd: app.path });
+        await this.gitExec(['reset', '--hard', target || ctx?.expectedSha || 'FETCH_HEAD'], { cwd: app.path });
         await this.gitExec(this.cleanArgs(app), { cwd: app.path });
         if (app.deploy_type === 'npm') {
           await npmLifecycle().ensureBuilt(app.id, app.path, target ? { ...ctx, force: true } : ctx || undefined);
         }
       }
     } catch (err) {
+      if (err.supersededBy) {
+        await db().queries.finishGitSync(app.id, { status: 'update_available', remoteCommit: err.supersededBy });
+        return { status: 'superseded', deployedCommit: source.deployed_commit };
+      }
       let message = err && err.message ? err.message : String(err);
       // Before activation the existing process is still serving. Repair
       // its checkout without interrupting it or launching a stopped app.
@@ -630,20 +672,9 @@ class GitLifecycle {
    * @returns {void}
    */
   static triggerBackgroundSync(appId) {
-    const lifecycle = this;
-    (async () => {
-      let label = `#${appId}`;
-      try {
-        const app = await require('./app-manager').getAppById(appId);
-        label = app.name;
-        const source = await db().queries.getAppGitSource(appId);
-        if (!source) return;
-        await lifecycle.sync(app, { reason: 'webhook' });
-      } catch (err) {
-        const message = err && err.message ? err.message : String(err);
-        console.error(`[git] background sync failed for ${label}: ${message}`);
-      }
-    })();
+    require('./update-scheduler').syncApp(appId, true).catch(error => {
+      console.warn('[git] Background update failed for app ' + appId, error.message);
+    });
   }
 
   /**

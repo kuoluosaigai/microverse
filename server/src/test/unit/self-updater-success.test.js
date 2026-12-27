@@ -67,7 +67,7 @@ test('successful update walks the steps in order and swaps dist', async () => {
     [
       'git fetch origin main',
       'git merge-base --is-ancestor HEAD origin/main',
-      'git merge --ff-only origin/main',
+      'git merge --ff-only ' + TO,
       'npm install --include=dev --no-audit --no-fund',
       'npm run build:staging --workspace=client',
       'pm2 reload microverse-server'

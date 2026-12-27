@@ -52,10 +52,13 @@ function UpdateBadge({ user }) {
 
   return (
     <>
-      <button type="button" className="nav-link" onClick={() => setModalOpen(true)}>
-        {(version.updateAvailable || version.incomplete) && (
+      <button type="button" className="nav-link" onClick={() => {
+        setModalOpen(true)
+        setRevision(n => n + 1)
+      }}>
+        {(version.updateAvailable || version.incomplete || (version.automation?.enabled && version.automation?.paused)) && (
           <>
-            <span aria-hidden>●</span> {t('update.available')}{' · '}
+            <span aria-hidden>●</span> {t(version.automation?.enabled && version.automation?.paused ? 'automation.paused' : 'update.available')}{' · '}
           </>
         )}
         {version.current

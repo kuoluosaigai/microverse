@@ -33,6 +33,13 @@ router.post('/github/:appId', async (req, res, next) => {
     // app/signature; anything other than a push is acknowledged and dropped.
     const event = req.get('X-GitHub-Event');
     if (event === 'ping') {
+      // Keep GitHub's setup probe compatible. Only a signed delivery is
+      // evidence that the secret and destination actually match.
+      const source = await queries.getAppGitSource(req.params.appId);
+      if (source && Buffer.isBuffer(req.body) &&
+          verifyWebhookSignature(req.body, source.webhook_secret, req.get('X-Hub-Signature-256'))) {
+        await queries.noteWebhook(source.app_id, 'ping', true);
+      }
       return res.json({ ok: true });
     }
     if (event !== 'push') {
@@ -52,6 +59,7 @@ router.post('/github/:appId', async (req, res, next) => {
     // otherwise surface as an unauthenticated 500.
     if (!Buffer.isBuffer(req.body)
         || !verifyWebhookSignature(req.body, source.webhook_secret, req.get('X-Hub-Signature-256'))) {
+      await queries.noteWebhook(app.id, 'invalid_signature');
       return sendError(res, 401, 'Invalid webhook signature');
     }
 
@@ -59,20 +67,22 @@ router.post('/github/:appId', async (req, res, next) => {
     try {
       payload = JSON.parse(req.body.toString('utf8'));
     } catch (_err) {
+      await queries.noteWebhook(app.id, 'malformed');
       return sendError(res, 400, 'Malformed JSON payload');
     }
 
-    const repository = payload && payload.repository ? payload.repository : {};
+    if (!payload || typeof payload !== 'object') return sendError(res, 400, 'Malformed JSON payload');
+    const repository = payload.repository || {};
     const repositoryUrl = repository.clone_url || repository.html_url;
     const expectedRef = `refs/heads/${source.branch}`;
     const sameRepo = typeof repositoryUrl === 'string'
       && normalizeGitUrl(repositoryUrl) === normalizeGitUrl(source.url);
-    if (payload.ref !== expectedRef || !sameRepo) {
-      // A push to another branch/repo is a normal GitHub delivery, not an
-      // error. Acknowledge it without any DB write so it stays cheap.
+    if (payload.ref !== expectedRef || !sameRepo || payload.deleted) {
+      await queries.noteWebhook(app.id, !sameRepo ? 'wrong_repo' : payload.deleted ? 'deleted' : 'wrong_branch');
       return res.status(202).json({ ok: true, ignored: true });
     }
 
+    await queries.noteWebhook(app.id, 'push', true);
     const after = payload.after;
     if (typeof after === 'string' && SHA_RE.test(after)) {
       await queries.setGitRemoteCommit(app.id, after);
@@ -81,6 +91,7 @@ router.post('/github/:appId', async (req, res, next) => {
     if (source.auto_update) {
       // Never awaited: the pull can take minutes and GitHub times deliveries
       // out. The DB claim inside sync is the single-flight guard.
+      await queries.recordUpdateCheck(app.id, 'queued', true);
       GitLifecycle.triggerBackgroundSync(app.id);
       return res.status(202).json({ ok: true, message: 'update queued' });
     }

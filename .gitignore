@@ -46,6 +46,7 @@ apps/*/
 # Self-update runtime artifacts
 data/update-state.json
 data/update-check.json
+data/update-automation.json
 data/update.lock
 data/backups/
 client/dist.next/

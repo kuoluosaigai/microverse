@@ -3,6 +3,7 @@ const { createApp } = require('./app');
 const { dbReady } = require('./db');
 const NginxLifecycle = require('./services/nginx-lifecycle');
 const ProcessManager = require('./services/process-manager');
+const updateScheduler = require('./services/update-scheduler');
 const scheduledBackups = require('./services/scheduled-backups');
 const metricsSampler = require('./services/metrics-sampler');
 const AuthManager = require('./services/auth-manager');
@@ -54,6 +55,7 @@ const server = app.listen(config.server.port, config.server.host, () => {
         if (converged > 0) console.log(`✓ Converged ${converged} interrupted deploy job(s)`);
       })
       .catch((err) => console.warn(`⚠ deploy job boot convergence failed: ${err.message}`));
+    if (instanceId === undefined || instanceId === '0') updateScheduler.start();
     // Sync the reverse-proxy conf with currently-running apps on every boot.
     // Otherwise toggling PROXY_ENABLED (or a platform restart) leaves the conf
     // stale/empty until the next app start/stop — and subdomains fall through to
@@ -76,6 +78,7 @@ server.requestTimeout = 10 * 60 * 1000;
 function shutdown() {
   metricsSampler.stop();
   scheduledBackups.stop();
+  updateScheduler.stop();
   console.log('\nShutdown signal received: closing HTTP server');
   server.close(() => { console.log('HTTP server closed'); process.exit(0); });
 }

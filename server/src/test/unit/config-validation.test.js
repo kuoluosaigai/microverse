@@ -70,3 +70,35 @@ test('metrics sampler knobs must be positive', () => {
   assert.throws(() => validateConfig(baseConfig({ deployment: { metricsIntervalMs: 0 } })), /METRICS_INTERVAL_MS/);
   assert.throws(() => validateConfig(baseConfig({ deployment: { metricsMaxSamples: -3 } })), /METRICS_MAX_SAMPLES/);
 });
+
+test('automation validates local windows, intervals, workflow names and notification destinations', () => {
+  const check = overrides => validateConfig({
+    ...baseConfig(),
+    automation: { interval: 15, window: '23:15-03:00', workflow: 'verify.yml', notifyUrl: '', ...overrides }
+  });
+  assert.doesNotThrow(() => check({ notifyUrl: 'https://example.org/hook' }));
+  assert.doesNotThrow(() => check({ notifyUrl: 'http://127.0.0.1:8090/notify' }));
+  for (const window of ['25:00-05:00', '01:00-01:00', '03:00', '12:00-14:60']) {
+    assert.throws(() => check({ window }), /UPDATE_WINDOW/);
+  }
+  for (const interval of [0, 1.5, 1441]) assert.throws(() => check({ interval }), /UPDATE_INTERVAL/);
+  assert.throws(() => check({ workflow: '../other.yml' }), /UPDATE_WORKFLOW/);
+  for (const notifyUrl of ['http://example.org/hook', 'https://user:pass@example.org/hook', 'file:///tmp']) {
+    assert.throws(() => check({ notifyUrl }), /UPDATE_NOTIFY_URL/);
+  }
+});
+
+test('unattended checks default to CI and invalid flags cannot turn checks off', () => {
+  const { spawnSync } = require('node:child_process');
+  const run = flag => spawnSync(process.execPath, ['-e',
+    "const a = require('./config').automation; console.log([a.platformCI, a.appCI].join(','))"
+  ], {
+    cwd: require('node:path').join(__dirname, '../..'), encoding: 'utf8',
+    env: { ...process.env, NODE_ENV: 'test', SELF_UPDATE_REQUIRE_CI: '', GIT_POLL_ENABLED: 'true', GIT_REQUIRE_CI: flag }
+  });
+  assert.match(run('').stdout, /true,true/);
+  assert.match(run('false').stdout, /true,false/);
+  const invalid = run('flase');
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /GIT_REQUIRE_CI must be true or false/);
+});

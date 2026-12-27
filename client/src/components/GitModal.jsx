@@ -1,3 +1,4 @@
+import UpdateChecks from './UpdateChecks'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { Modal, Form, Input, Switch, Button, Divider, Spin, message } from 'antd'
 import { useTranslation } from 'react-i18next'
@@ -481,6 +482,15 @@ function GitModal({ open, app, onClose, onChanged, afterClose }) {
                 {t('git.webhookUrl')}
               </Divider>
 
+              <UpdateChecks checks={source.diagnostics} />
+              <Button type="link" size="small" onClick={async () => {
+                try {
+                  const fresh = await getAppGit(appId)
+                  if (openRef.current) setSource(fresh)
+                } catch (error) {
+                  message.error(errorMessage(error, t('messages.operationFailed')))
+                }
+              }}>{t('automation.refresh')}</Button>
               <div style={{ marginBottom: 16 }}>
                 <Input
                   readOnly

@@ -6,6 +6,26 @@
  */
 function validateConfig(config) {
   const path = require('node:path');
+  if (config.automation) {
+    const { interval, window, workflow, notifyUrl } = config.automation;
+    if (!Number.isInteger(interval) || interval < 1 || interval > 1440) {
+      throw new Error('UPDATE_INTERVAL_MINUTES must be between 1 and 1440');
+    }
+    const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+    const parts = window.split('-');
+    if (window && (parts.length !== 2 || !parts.every(s => time.test(s)) || parts[0] === parts[1])) {
+      throw new Error('UPDATE_WINDOW must use HH:MM-HH:MM with different start and end times');
+    }
+    if (!/^[\w.-]+\.ya?ml$/.test(workflow)) throw new Error('UPDATE_WORKFLOW must be a workflow filename');
+    if (notifyUrl) {
+      let url;
+      try { url = new URL(notifyUrl); } catch { /* reject below without logging credentials */ }
+      if (!url || url.username || url.password ||
+          (url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === '127.0.0.1'))) {
+        throw new Error('UPDATE_NOTIFY_URL must be HTTPS or local HTTP on 127.0.0.1');
+      }
+    }
+  }
   const { runtimeDir, backupDir } = config.deployment;
   for (const dir of [runtimeDir, backupDir]) {
     if (dir && !path.isAbsolute(dir)) throw new Error('APP_RUNTIME_ROOT and BACKUP_DIR must use absolute paths');

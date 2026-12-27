@@ -316,6 +316,30 @@ The first deployment of this feature is necessarily manual: `git pull`,
 then set `SELF_UPDATE_ENABLED=true` and reload again. After that, updates can be
 started from the UI.
 
+#### Unattended upgrades and Git polling
+
+Install this release manually once using the commands above. Older helpers can be terminated with their PM2 worker. The new launcher exits before handing off the lock, so the updater survives PM2's default process-tree cleanup. Linux zombies no longer hold the lock.
+
+Platform automation and application polling default to off. Example for repositories using a `verify.yml` push workflow, after editing the root `.env` and reloading the platform:
+
+```dotenv
+SELF_UPDATE_ENABLED=true
+SELF_UPDATE_AUTO=true
+SELF_UPDATE_REQUIRE_CI=true
+GIT_POLL_ENABLED=true
+GIT_REQUIRE_CI=true
+UPDATE_WORKFLOW=verify.yml
+UPDATE_INTERVAL_MINUTES=15
+UPDATE_WINDOW=02:00-05:00
+```
+
+- Both platform switches are required. Use a clean full checkout on `SELF_UPDATE_REF`. Worker 0 checks for releases. The interval is 1–1440 minutes. An empty window permits starts all day. Times are server local with an exclusive end and may cross midnight. Running deployments can finish outside the window.
+- Polling covers apps with Auto update enabled. Queued webhooks are rechecked even when general polling is disabled. Disabling an app's switch keeps push notifications without deployment.
+- Platform CI defaults on. App CI follows `GIT_POLL_ENABLED` unless explicitly set. The specified GitHub Actions workflow must have a successful latest push run for the exact repository, branch and commit. Missing runs, failures, rate limits or API outages defer deployment. Explicit administrative pulls and platform updates remain available. Automatic Git fetches during app startup also honor the app CI gate.
+- Both checks share a workflow filename. For private repos or higher API limits, set `UPDATE_GITHUB_TOKEN` with read-only Actions access. Git credentials remain separate. For hosts other than GitHub, review the risk before disabling the relevant check.
+- Platform failure, rollback or interruption pauses automatic upgrades until a manual update or repair succeeds. After an app deployment failure, investigate and re-enable its Git switch. Optional `UPDATE_NOTIFY_URL` receives HTTPS JSON POSTs containing only `event`, `app`, `sha`, `status` and `step`. Notification delivery is best effort.
+- In **More actions → Git**, copy the public webhook URL and secret to GitHub's webhook settings. Select JSON and push events. Redeliver a push, then refresh diagnostics for the last delivery and verified event. Check the deployment history for completion.
+
 See [the self-update design spec](docs/superpowers/specs/2026-11-04-self-update-design.md)
 for the full preflight checks, lock/state model, and failure modes.
 

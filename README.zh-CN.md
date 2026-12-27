@@ -263,6 +263,30 @@ pm2 reload microverse-server
 `npm run build:client`、`pm2 reload microverse-server`，然后设置
 `SELF_UPDATE_ENABLED=true` 并再次重载。此后即可从界面发起更新。
 
+#### 无人值守更新
+
+**首次安装这一版请用上面的手动命令。** 旧版网页更新器在 PM2 重载时可能随旧进程一起退出。新版通过短暂的启动进程把更新器移出 PM2 的进程树，仍可使用默认的进程树清理设置。Linux 上已退出但尚未被回收的更新进程不会继续占锁。
+
+默认关闭平台自动升级和应用定时拉取。以下示例适用于 Microverse 和 kuoluosaigai 两个 GitHub 仓库。修改根目录 `.env` 后重载平台，先在测试环境核对时区、工作流名称及数据备份。
+
+```dotenv
+SELF_UPDATE_ENABLED=true
+SELF_UPDATE_AUTO=true
+SELF_UPDATE_REQUIRE_CI=true
+GIT_POLL_ENABLED=true
+GIT_REQUIRE_CI=true
+UPDATE_WORKFLOW=verify.yml
+UPDATE_INTERVAL_MINUTES=15
+UPDATE_WINDOW=02:00-05:00
+```
+
+- 平台自动升级需要前两个开关同时开启。平台从完整、干净的 Git 工作区运行，当前分支须与 `SELF_UPDATE_REF` 相同。PM2 集群由实例 0 调度。默认全天可更新。示例把自动操作限制在服务器当地时间 02:00（含）至 05:00（不含），支持跨午夜。间隔范围 1–1440 分钟。窗口限制任务开始时间，已经开始的操作会继续完成。
+- `GIT_POLL_ENABLED` 定时检查开启了「自动更新」的应用，补偿漏发的 Webhook。关闭轮询后，已经排队的推送仍会按间隔复查。应用的开关关闭时，只记录推送。首次绑定前先核对应用目录和数据备份。
+- `SELF_UPDATE_REQUIRE_CI` 默认为真。`GIT_REQUIRE_CI` 未设置时跟随轮询开关，已有仅用 Webhook 的应用可显式设置为真。系统核对 GitHub 指定工作流中对应仓库、分支、完整提交号的最新 push 运行。等待中、失败、查不到或限流时均不会放行，稍后复查。手动拉取及管理员手动升级可独立执行。应用启用 CI 时，在启动中自动拉取代码也需通过检查。
+- 两类更新共享 `UPDATE_WORKFLOW` 文件名。非 GitHub 仓库或没有相应工作流时，先配置工作流或评估风险后再关闭对应检查。私有仓库或受限额影响时可配 `UPDATE_GITHUB_TOKEN`，仅授予目标仓库 Actions 读取权限。Git 拉取仍依赖主机的 Git 身份凭据。
+- 平台更新中断、失败或已回滚时暂停自动升级。在版本面板查看原因，手动更新或修复成功后恢复。应用自动部署失败会关闭该应用的自动更新，排障后在「更多操作 → Git」重新开启。可选 `UPDATE_NOTIFY_URL` 接收 HTTPS JSON POST，字段包括 `event`、`app`、`sha`、`status` 和 `step`。默认只在本机记录。发送失败会记日志，不影响回退。
+- 同一 Git 面板显示最近一次 Webhook 请求和通过签名校验的匹配事件。在 GitHub 的 Settings → Webhooks 中填写面板提供的公开 HTTPS 地址和密钥，使用 `application/json` 和 push 事件。重新投递一次 push 后点击「刷新诊断」。无记录时先查 GitHub 的 Recent Deliveries、代理转发和限流。收到 202 表示请求已处理或排队，最终结果看部署记录。
+
 完整的预检、锁/状态模型与失败模式参见
 [自更新设计规范](docs/superpowers/specs/2026-11-04-self-update-design.md)。
 

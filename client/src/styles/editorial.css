@@ -291,3 +291,8 @@
 .release-list { max-height: 55vh; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
 .release-list li { padding: 10px 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
 .release-list code { font-family: var(--mono); }
+.update-checks {
+  margin: 12px 0; padding: 10px 14px; border-left: 2px solid var(--accent);
+  color: var(--ink-2); line-height: 1.75; font-size: 13px; overflow-wrap: anywhere;
+}
+.update-checks strong { color: var(--ink); }

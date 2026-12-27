@@ -25,8 +25,14 @@ const router = express.Router();
 const NO_SOURCE_MESSAGE = 'No Git source bound';
 const BUSY_MESSAGE = 'Update already in progress';
 
-function toSourceData(req, app, source) {
+async function toSourceData(req, app, source) {
+  const diagnostics = await queries.getUpdateDiagnostics(app.id);
+  const { automation } = require('../config');
   return {
+    diagnostics: {
+      ...diagnostics, polling: automation.pollApps && !!source.auto_update, requireCI: automation.appCI,
+      window: automation.window, interval: automation.interval, workflow: automation.workflow
+    },
     url: source.url,
     branch: source.branch,
     autoUpdate: !!source.auto_update,
@@ -72,7 +78,7 @@ router.get('/apps/:id/git', async (req, res, next) => {
     const source = await queries.getAppGitSource(app.id);
     if (!source) return sendError(res, 404, NO_SOURCE_MESSAGE);
 
-    res.json({ success: true, data: toSourceData(req, app, source) });
+    res.json({ success: true, data: await toSourceData(req, app, source) });
   } catch (error) {
     if (error.message === 'App not found') return sendError(res, 404, error.message);
     next(error);
@@ -135,7 +141,7 @@ router.put('/apps/:id/git', async (req, res, next) => {
     }
 
     const source = await queries.getAppGitSource(app.id);
-    res.json({ success: true, data: toSourceData(req, app, source) });
+    res.json({ success: true, data: await toSourceData(req, app, source) });
   } catch (error) {
     if (error.message === 'App not found') return sendError(res, 404, error.message);
     if (error.message === 'Update in progress') return sendError(res, 409, error.message);
@@ -188,7 +194,7 @@ router.post('/apps/:id/git/secret', async (req, res, next) => {
     });
 
     const updated = await queries.getAppGitSource(app.id);
-    res.json({ success: true, data: toSourceData(req, app, updated) });
+    res.json({ success: true, data: await toSourceData(req, app, updated) });
   } catch (error) {
     if (error.message === 'App not found') return sendError(res, 404, error.message);
     if (error.message === 'Update in progress') return sendError(res, 409, error.message);

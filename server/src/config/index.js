@@ -23,6 +23,15 @@ const intFromEnv = (name, fallback) => {
   return n;
 };
 
+// A misspelled CI switch must never silently disable verification.
+const updateFlag = (name, fallback) => {
+  const raw = process.env[name]?.trim().toLowerCase();
+  if (!raw) return fallback;
+  if (raw === 'true' || raw === 'false') return raw === 'true';
+  throw new Error(name + ' must be true or false');
+};
+const pollApps = updateFlag('GIT_POLL_ENABLED', false);
+
 const config = {
   // Server configuration
   server: {
@@ -111,6 +120,20 @@ const config = {
     bin: process.env.GIT_BIN || 'git',
     timeoutMs: intFromEnv('GIT_TIMEOUT_MS', 120000),
     staleSyncMs: intFromEnv('GIT_STALE_SYNC_MS', 30 * 60 * 1000)
+  },
+
+  // Existing manual installs and webhook-only users keep their behavior.
+  // New unattended modes require a green workflow unless explicitly disabled.
+  automation: {
+    platform: updateFlag('SELF_UPDATE_AUTO', false),
+    pollApps,
+    platformCI: updateFlag('SELF_UPDATE_REQUIRE_CI', true),
+    appCI: updateFlag('GIT_REQUIRE_CI', pollApps),
+    workflow: process.env.UPDATE_WORKFLOW || 'verify.yml',
+    interval: intFromEnv('UPDATE_INTERVAL_MINUTES', 15),
+    window: process.env.UPDATE_WINDOW || '',
+    token: process.env.UPDATE_GITHUB_TOKEN || '',
+    notifyUrl: process.env.UPDATE_NOTIFY_URL || ''
   },
 
   // Platform self-update (opt-in): pull SELF_UPDATE_REF from SELF_UPDATE_REMOTE,

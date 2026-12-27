@@ -385,6 +385,21 @@ const queries = {
   // Git-source queries (see app_git_source in schema.sql)
   getAppGitSource: (appId) => dbGet('SELECT * FROM app_git_source WHERE app_id = ?', [appId]),
 
+  getUpdateDiagnostics: id => dbGet('SELECT * FROM app_update_status WHERE app_id = ?', [id]),
+  noteWebhook: (id, result, verified = false) => dbRun(
+    `INSERT INTO app_update_status(app_id, webhook_at, webhook_result, verified_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(app_id) DO UPDATE SET webhook_at = excluded.webhook_at, webhook_result = excluded.webhook_result,
+       verified_at = COALESCE(excluded.verified_at, verified_at)`,
+    [id, Date.now(), result, verified ? Date.now() : null]),
+  recordUpdateCheck: (id, outcome, pending = false) => dbRun(
+    `INSERT INTO app_update_status(app_id, checked_at, outcome, pending) VALUES (?, ?, ?, ?)
+     ON CONFLICT(app_id) DO UPDATE SET checked_at = excluded.checked_at,
+       outcome = excluded.outcome, pending = excluded.pending`,
+    [id, Date.now(), outcome, Number(pending)]),
+  automaticTargets: pollAll => dbAll(
+    `SELECT g.app_id FROM app_git_source g LEFT JOIN app_update_status d ON g.app_id = d.app_id
+      WHERE g.auto_update = 1 AND (? OR d.pending = 1) ORDER BY g.app_id`, [Number(pollAll)]),
+
   getAllAppGitSources: () => dbAll('SELECT * FROM app_git_source'),
 
   // Bind (or re-bind) the app's source. Re-binding is an UPDATE first, so every

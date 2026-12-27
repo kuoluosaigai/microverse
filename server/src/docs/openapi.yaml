@@ -71,6 +71,7 @@ paths:
     get:
       tags: [System]
       summary: Platform version and update availability
+      description: The automation object exposes enabled, interval in minutes, local window, requireCI, workflow, notifications, paused, checkedAt and outcome. Tokens and notification URLs are omitted.
       operationId: getSystemVersion
       security: [{ sessionAuth: [] }]
       responses:
@@ -1151,6 +1152,20 @@ components:
         url: { type: string, example: "https://github.com/owner/repo" }
         branch: { type: string, example: "main" }
         autoUpdate: { type: boolean, example: true }
+        diagnostics:
+          type: object
+          description: Last webhook and automated update observation for this binding
+          properties:
+            webhook_at: { type: integer, nullable: true, description: Epoch milliseconds }
+            verified_at: { type: integer, nullable: true, description: Last matching signed delivery }
+            webhook_result: { type: string, nullable: true }
+            checked_at: { type: integer, nullable: true }
+            outcome: { type: string, nullable: true }
+            polling: { type: boolean }
+            requireCI: { type: boolean }
+            interval: { type: integer }
+            window: { type: string }
+            workflow: { type: string }
         webhookUrl: { type: string, example: "https://apps.example.com/api/webhooks/github/7" }
         webhookSecret: { type: string, example: "0123456789abcdef..." }
         deployedCommit: { type: string, nullable: true }

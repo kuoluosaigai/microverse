@@ -82,13 +82,7 @@ class DeployJobs {
    * @returns {boolean}
    */
   static isPidAlive(pid) {
-    if (!Number.isInteger(pid) || pid <= 0) return false;
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (err) {
-      return Boolean(err && err.code === 'EPERM');
-    }
+    return updateManager().isPidAlive(pid);
   }
 
   /**

@@ -43,6 +43,7 @@ class UpdateManager {
       statePath: path.join(dataDir, 'update-state.json'),
       lockPath: path.join(dataDir, 'update.lock'),
       checkPath: path.join(dataDir, 'update-check.json'),
+      automationPath: path.join(dataDir, 'update-automation.json'),
       logPath: path.join(dataDir, 'update.log'),
       backupsDir: path.join(dataDir, 'backups')
     };
@@ -120,8 +121,8 @@ class UpdateManager {
    */
   static writeState(statePath, state) {
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
-    const tmpPath = statePath + '.tmp';
-    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2));
+    const tmpPath = statePath + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), { mode: 0o600 });
     fs.renameSync(tmpPath, statePath);
   }
 
@@ -221,9 +222,9 @@ class UpdateManager {
    * `update-check.json` for CHECK_TTL_MS. Returns null when the remote cannot
    * be reached or its output is unparseable.
    */
-  static async getLatestVersion({ now = Date.now(), paths = this.getPaths() } = {}) {
+  static async getLatestVersion({ now = Date.now(), paths = this.getPaths(), force = false } = {}) {
     const cached = this.readState(paths.checkPath);
-    if (cached && typeof cached.checkedAt === 'string') {
+    if (!force && cached && typeof cached.checkedAt === 'string') {
       const checkedMs = Date.parse(cached.checkedAt);
       if (now - checkedMs < CHECK_TTL_MS) return cached;
     }
@@ -299,8 +300,19 @@ class UpdateManager {
    * Exported for the update runner (Task 4), which reuses the same check.
    */
   static isPidAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
     try {
       process.kill(pid, 0);
+      // Linux retains a PID until the parent reaps it. A zombie has no
+      // executable work left even though kill(pid, 0) still succeeds.
+      if (process.platform === 'linux') {
+        try {
+          const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
+          if (['Z', 'X', 'x'].includes(stat[stat.lastIndexOf(')') + 2])) return false;
+        } catch (err) {
+          if (err.code === 'ENOENT' && fs.existsSync('/proc/self/stat')) return false;
+        }
+      }
       return true;
     } catch (err) {
       return Boolean(err && err.code === 'EPERM');
@@ -353,9 +365,30 @@ class UpdateManager {
     }
   }
 
-  /**
-   * Display payload for the update banner. Never throws.
-   */
+  // Failed unattended updates stay paused across worker restarts. A
+  // subsequent successful manual repair replaces the failed state.
+  static automationPaused(state) {
+    return !!state && (['failed', 'rolled_back'].includes(state.status) ||
+      (state.status === 'running' && !this.isPidAlive(state.pid)));
+  }
+
+  static automationInfo() {
+    const paths = this.getPaths();
+    const state = this.readState(paths.statePath);
+    const last = this.readState(paths.automationPath);
+    const { platform, interval, window, platformCI, workflow, notifyUrl } = config.automation;
+    const paused = this.automationPaused(state);
+    let outcome = last?.outcome;
+    if (paused) outcome = 'paused';
+    else if (state?.status === 'running') outcome = 'queued';
+    else if (state?.status === 'success' && Date.parse(state.finishedAt) >= last?.checkedAt) outcome = 'current';
+    return {
+      enabled: config.selfUpdate.enabled && platform, interval, window,
+      requireCI: platformCI, workflow, notifications: !!notifyUrl, paused,
+      checkedAt: last?.checkedAt, outcome
+    };
+  }
+
   static async getVersionInfo() {
     try {
       const current = await this.getCurrentVersion();
@@ -386,7 +419,7 @@ class UpdateManager {
         reason = 'PM2 进程未在线（检查 PM2_INSTANCE_NAME）';
       }
 
-      return { current, latest, updateAvailable, updateEnabled, incomplete, reason };
+      return { current, latest, updateAvailable, updateEnabled, incomplete, reason, automation: this.automationInfo() };
     } catch (err) {
       return {
         current: null,
@@ -419,7 +452,7 @@ class UpdateManager {
    * @returns {Promise<{ok:true, fromSha:string, toSha:string}
    *   | {ok:false, httpStatus:number, message:string}>}
    */
-  static async preflight() {
+  static async preflight({ latest: approved } = {}) {
     if (!config.selfUpdate.enabled) {
       return { ok: false, httpStatus: 400, message: '自更新未开启 (SELF_UPDATE_ENABLED)' };
     }
@@ -441,7 +474,7 @@ class UpdateManager {
       return { ok: false, httpStatus: 400, message: 'git 仓库是 shallow clone，无法安全判断祖先关系' };
     }
 
-    const latest = await this.getLatestVersion();
+    const latest = approved || await this.getLatestVersion();
     if (!latest || !latest.sha) {
       return { ok: false, httpStatus: 400, message: '无法获取远端版本' };
     }
@@ -569,7 +602,7 @@ class UpdateManager {
    * @returns {Promise<{ok:true, pid:number}
    *   | {ok:false, httpStatus:number, message:string}>}
    */
-  static async startUpdate({ fromSha, toSha, paths = this.getPaths() }) {
+  static async startUpdate({ fromSha, toSha, paths = this.getPaths(), automatic = false }) {
     if (!this.isValidSha(fromSha) || !this.isValidSha(toSha)) {
       return { ok: false, httpStatus: 400, message: 'Invalid SHA' };
     }
@@ -610,7 +643,7 @@ class UpdateManager {
     }
 
     const state = {
-      status: 'running', step: 'queued', fromSha, toSha,
+      status: 'running', step: 'queued', fromSha, toSha, automatic,
       startedAt, finishedAt: null, error: null, warning: null,
       logPath: paths.logPath, pid: process.pid
     };
@@ -632,14 +665,9 @@ class UpdateManager {
 
     try {
       this.writeState(paths.statePath, state);
-      const child = this.spawnDetached(process.execPath, [
-        path.join(paths.repoRoot, 'scripts', 'self-update.js'), '--from', fromSha, '--to', toSha
-      ], { cwd: paths.repoRoot, detached: true, stdio: 'ignore' });
-
-      child.unref();
-      child.on('error', (err) => {
-        fail(err && err.message ? err.message : String(err));
-      });
+      const child = await this.spawnDetached(process.execPath, [
+        path.join(paths.repoRoot, 'scripts', 'launch-update.js'), ...(automatic ? ['--automatic'] : []), '--from', fromSha, '--to', toSha
+      ], { cwd: paths.repoRoot });
 
       if (!child.pid) {
         fail('无法启动更新进程');
@@ -648,15 +676,9 @@ class UpdateManager {
 
       state.pid = child.pid;
       this.writeState(paths.statePath, state);
-      try {
-        fs.writeFileSync(
-          paths.lockPath,
-          JSON.stringify({ pid: child.pid, startedAt }),
-          { mode: 0o600 });
-      } catch (_err) {
-        // The runner accepts a parent-owned lock (lock.pid === ppid), so a
-        // failed hand-off write must not abort an already-running update.
-      }
+      // This atomic handoff is the runner's permission to start. Its PID
+      // cannot be visible as a live owner before the initial state is durable.
+      this.writeState(paths.lockPath, { pid: child.pid, startedAt });
       return { ok: true, pid: child.pid };
     } catch (err) {
       fail(err && err.message ? err.message : String(err));
@@ -668,9 +690,11 @@ class UpdateManager {
    * Spawn indirection kept as its own method so tests can stub the runner
    * launch without touching child_process.
    */
-  static spawnDetached(file, args, options) {
-    const { spawn } = require('child_process');
-    return spawn(file, args, options);
+  static async spawnDetached(file, args, { cwd }) {
+    const { stdout } = await this.execFileAsync(file, args, { cwd, timeout: 10000 });
+    const pid = Number(stdout.trim());
+    if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid update runner PID');
+    return { pid };
   }
 
   /**
@@ -679,8 +703,13 @@ class UpdateManager {
    */
   static async getUpdateStatus() {
     const paths = this.getPaths();
+    const state = this.readState(paths.statePath) || { status: 'idle' };
+    if (state.status === 'running' && !this.isPidAlive(state.pid)) {
+      state.status = 'failed';
+      state.error = 'Update interrupted. Check the deployment and run repair.';
+    }
     return {
-      state: this.readState(paths.statePath) || { status: 'idle' },
+      state,
       logTail: this.readLogTail(paths.logPath)
     };
   }

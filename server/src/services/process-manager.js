@@ -1,3 +1,4 @@
+const appEnv = require('../utils/app-env');
 const { exec, execFile } = require('child_process');
 const util = require('util');
 const fs = require('fs');
@@ -162,7 +163,7 @@ class ProcessManager {
    * @param {object} [options] execFile options (timeout, maxBuffer, ...)
    */
   static async pm2Exec(args, options = {}) {
-    const opts = { maxBuffer: 10 * 1024 * 1024, ...options };
+    const opts = { maxBuffer: 10 * 1024 * 1024, env: appEnv(), ...options };
     const startedAt = Date.now();
     const finish = () => {
       // Every lifecycle op pays for at least one PM2 CLI spawn (node boot +

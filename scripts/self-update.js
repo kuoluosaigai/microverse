@@ -51,7 +51,22 @@ if (require.main === module) {
     process.exit(1);
   }
 
-  runUpdate(args)
+  // The API writes state and the final lock only after launch-update exits.
+  // If it dies before handoff, never mutate the checkout.
+  async function launch() {
+    const argv = process.argv.slice(2);
+    if (argv.includes('--handoff')) {
+      const manager = require('../server/src/services/update-manager');
+      const paths = manager.getPaths();
+      const deadline = Date.now() + 15000;
+      while (manager.readState(paths.lockPath)?.pid !== process.pid) {
+        if (Date.now() >= deadline) throw new Error('Update lock handoff timed out');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
+    return runUpdate({ ...args, automatic: argv.includes('--automatic') });
+  }
+  launch()
     .then((state) => {
       process.exit(state.status === 'success' ? 0 : 1);
     })

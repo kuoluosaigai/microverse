@@ -1,3 +1,4 @@
+import UpdateChecks from './UpdateChecks'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Modal, Typography } from 'antd'
 import { useTranslation } from 'react-i18next'
@@ -205,6 +206,8 @@ function UpdateModal({ version, onClose }) {
           )}
         </div>
       </div>
+
+      <UpdateChecks platform checks={version?.automation} />
 
       {incomplete && (
         <Alert
